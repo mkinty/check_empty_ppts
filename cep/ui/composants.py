@@ -313,7 +313,7 @@ class DialogueColonnes(_Modal):
         self.vars = {cle: tk.StringVar(value=str(valeur)) for cle, valeur in colonnes.to_dict().items()}
         libelles = [
             ("id_imm", "ID imm"), ("id_erreur", "ID erreur (nom du PPT)"), ("cdp", "CDP"),
-            ("auditeur", "Auditeur"), None, ("valeur_cible", "Valeur attendue (CDP et Auditeur)"), None,
+            ("auditeur", "Auditeur"), ("analyse_log", "Analyse nombre de Logement"), None, ("valeur_cible", "Valeur attendue (CDP et Auditeur)"), None,
             ("onglet", "Onglet"), ("ligne_entete", "Ligne d'en-tête"), ("dossier_ppt", "Sous-dossier des PPT"),
         ]
         for rang, element in enumerate(libelles):

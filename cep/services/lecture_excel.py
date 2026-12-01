@@ -52,6 +52,7 @@ class LigneLue:
     id_erreur: str
     cdp: str
     auditeur: str
+    analyse_log: str = ""
 
 
 @dataclass
@@ -66,6 +67,7 @@ class LectureExcel:
     def ciblees(self, colonnes: ColonnesCible) -> list[LigneCible]:
         return [
             LigneCible(ligne=l.ligne, id_imm=l.id_imm, id_erreur=l.id_erreur, cdp=l.cdp, auditeur=l.auditeur,
+                       analyse_log=l.analyse_log,
                        valeurs=self.valeurs.get(l.ligne, []))
             for l in self.lignes if colonnes.est_ciblee(l.cdp, l.auditeur)
         ]
@@ -134,11 +136,13 @@ def _assembler(cellules: dict[int, dict[int, object]], colonnes: ColonnesCible) 
         pluriel = "s" if len(absentes) > 1 else ""
         raise ColonneAbsente(f"colonne{pluriel} {', '.join(absentes)} introuvable{pluriel} "
                              f"(ligne d'en-tête {entete} de l'onglet « {colonnes.onglet} »)")
+    # Facultative : affichée dans le rapport, vide si la colonne n'existe pas.
+    index["analyse_log"] = resoudre(colonnes.analyse_log, entetes)
 
-    largeur = max([*entetes, *index.values()], default=0)
+    largeur = max([*entetes, *(i for i in index.values() if i)], default=0)
     noms = _libelles(entetes, largeur)
     lecture = LectureExcel(entetes=noms, colonnes={
-        cle: f"{entetes.get(i, '')} ({_lettre_colonne(i)})" for cle, i in index.items()})
+        cle: f"{entetes.get(i, '')} ({_lettre_colonne(i)})" for cle, i in index.items() if i})
 
     derniere = entete
     for numero in sorted(n for n in cellules if n > entete):
@@ -147,12 +151,13 @@ def _assembler(cellules: dict[int, dict[int, object]], colonnes: ColonnesCible) 
             derniere = numero
 
         def lire(cle: str) -> str:
-            return formater(ligne.get(index[cle]))
+            return formater(ligne.get(index[cle])) if index[cle] else ""
 
         id_imm, id_erreur = lire("id_imm"), lire("id_erreur")
         if not id_imm and not id_erreur:
             continue
-        lecture.lignes.append(LigneLue(numero, id_imm, id_erreur, lire("cdp"), lire("auditeur")))
+        lecture.lignes.append(LigneLue(numero, id_imm, id_erreur, lire("cdp"), lire("auditeur"),
+                                       lire("analyse_log")))
         lecture.valeurs[numero] = [
             formater(ligne.get(i), en_date="date" in normaliser(noms[i - 1])) for i in range(1, largeur + 1)
         ]

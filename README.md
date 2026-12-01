@@ -86,7 +86,7 @@ La configuration (source, lien, La Poste, communes, réglages) est conservée d'
   État. Il est triable, avec une recherche (commune, ID imm ou ID erreur) et un filtre par
   état.
 - **Sélectionnez une commune** : une ligne par ID imm ciblé, avec **ID imm, ID erreur,
-  Ligne, CDP, Auditeur, Statut PPT** et Détail. Un filtre permet de n'afficher que les
+  Ligne, Analyse nombre de Logement, CDP, Auditeur, Statut PPT** et Détail. Un filtre permet de n'afficher que les
   vierges, les PPT avec image ou les manquants.
   - **Un clic sur une ligne ouvre son PPT** : PowerPoint pour un dossier local,
     PowerPoint Online via le lien `:p:/r/…?web=1` de bp_app pour SharePoint.
@@ -102,7 +102,7 @@ La configuration (source, lien, La Poste, communes, réglages) est conservée d'
 | `📊 Excel` (.xlsx) | Quatre onglets, tous avec en-têtes figés, filtres et statuts colorés : **Synthèse** (source, règle, indicateurs), **PPT vierges** (toutes les colonnes), **Lignes auditées** (toutes les lignes ciblées, quel que soit le statut) et **Communes**. |
 | `📑 CSV` | Les lignes à **PPT vierge**, avec toutes les colonnes. Séparateur `;`, UTF-8 avec BOM : le fichier s'ouvre directement dans Excel. |
 
-Une ligne exportée contient d'abord `Dép. · Commune · ID imm · ID erreur · Ligne · CDP ·
+Une ligne exportée contient d'abord `Dép. · Commune · ID imm · ID erreur · Ligne · Analyse nombre de Logement · CDP ·
 Auditeur · Statut PPT · Détail · Lien PPT · Fichier audit`, puis **toutes les colonnes du
 fichier audit**. D'une commune à l'autre, ces colonnes sont alignées par leur libellé. Un
 en-tête en double porte sa lettre : `auditeur (AX)`.

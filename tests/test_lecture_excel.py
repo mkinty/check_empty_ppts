@@ -38,18 +38,29 @@ def test_lignes_ciblees_et_doublon_auditeur(source):
     assert [l.id_imm for l in ciblees] == ["ID-04001000001A", "ID-04001000002B", "ID-04001000003C",
                                            "ID-04001000006F", "ID-04001000007G"]
     # « Auditeur » (I) = IA BABAYAGA, « auditeur » (L) = AUTRE : c'est la première qui compte.
-    assert lecture.colonnes["auditeur"] == "Auditeur (I)"
+    assert lecture.colonnes["auditeur"] == "Auditeur (J)"
     assert lecture.nb_lignes_lues == 7
     assert len(lecture.lignes) == 7
 
 
 def test_valeurs_completes_pour_export(source):
     lecture = lire_fichier(f"{source.racine}/Dep04/04001/audit_04001.xlsx", ColonnesCible())
-    assert lecture.entetes[-2:] == ["Audit (K)", "auditeur (L)"]     # doublons repérés par leur lettre
+    assert lecture.entetes[-2:] == ["Audit (L)", "auditeur (M)"]     # doublons repérés par leur lettre
     premiere = lecture.ciblees(ColonnesCible())[0]
     valeurs = dict(zip(lecture.entetes, premiere.valeurs))
     assert valeurs["ID imm"] == "ID-04001000001A"
     assert valeurs["Date audit"] == "09/12/2025"                # numéro de série 46000 → date
+    assert ciblees_analyse(lecture) == {"ID-04001000003C": "IPE et SNA NOK"}
+
+
+def ciblees_analyse(lecture):
+    return {l.id_imm: l.analyse_log for l in lecture.ciblees(ColonnesCible()) if l.analyse_log}
+
+
+def test_colonne_analyse_facultative(tmp_path):
+    chemin = ecrire_audit(str(tmp_path / "a.xlsx"), [ligne("ID-04001000001A", "04001_1")],
+                          entetes=["ID imm", "ID erreur", "CDP", "Auditeur"])
+    assert lire_fichier(chemin, ColonnesCible()).ciblees(ColonnesCible())[0].analyse_log == ""
 
 
 def test_repli_openpyxl_meme_resultat(source, monkeypatch):

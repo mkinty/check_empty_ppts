@@ -22,7 +22,7 @@ NS = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
       'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"')
 
 # En-têtes d'un vrai fichier audit (extrait) : deux « Auditeur », deux « Audit ».
-ENTETES = ["Date Analyse", "ID imm", "INSEE", "Adresse", "ID erreur", "CDP", "Audit", "Date audit",
+ENTETES = ["Date Analyse", "ID imm", "INSEE", "Adresse", "Analyse nombre de Logement", "ID erreur", "CDP", "Audit", "Date audit",
            "Auditeur", "Validation finale", "Audit", "auditeur"]
 
 
@@ -129,7 +129,7 @@ def racine(tmp_path, images):
     ecrire_audit(str(c / "audit_04001.xlsx"), [
         ligne("ID-04001000001A", "04001_1", **{"Date audit": 46000}),
         ligne("ID-04001000002B", "04001_1"),
-        ligne("ID-04001000003C", "04001_2"),
+        ligne("ID-04001000003C", "04001_2", **{"Analyse nombre de Logement": "IPE et SNA NOK"}),
         ligne("ID-04001000004D", "04001_3", cdp="Jessica TOHOURI"),
         ligne("ID-04001000005E", "04001_4", auditeur="IA Babayaga"),
         ligne("ID-04001000006F", None),

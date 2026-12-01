@@ -29,6 +29,7 @@ class ColonnesCible:
     id_erreur: str = "ID erreur"
     cdp: str = "CDP"
     auditeur: str = "Auditeur"
+    analyse_log: str = "Analyse nombre de Logement"   # affichée, facultative
     valeur_cible: str = VALEUR_CIBLE
     ligne_entete: int = 1
     onglet: str = NOM_ONGLET_AUDIT
@@ -45,7 +46,7 @@ class ColonnesCible:
     def to_dict(self) -> dict:
         return {
             "id_imm": self.id_imm, "id_erreur": self.id_erreur, "cdp": self.cdp,
-            "auditeur": self.auditeur, "valeur_cible": self.valeur_cible,
+            "auditeur": self.auditeur, "analyse_log": self.analyse_log, "valeur_cible": self.valeur_cible,
             "ligne_entete": self.ligne_entete, "onglet": self.onglet, "dossier_ppt": self.dossier_ppt,
         }
 
@@ -66,6 +67,7 @@ class ColonnesCible:
         dossier = data.get("dossier_ppt", defaut.dossier_ppt)
         return ColonnesCible(
             id_imm=lire("id_imm"), id_erreur=lire("id_erreur"), cdp=lire("cdp"), auditeur=lire("auditeur"),
+            analyse_log=lire("analyse_log"),
             valeur_cible=lire("valeur_cible"), ligne_entete=ligne, onglet=lire("onglet"),
             # Vide permis : les PPT sont alors cherchés directement dans le dossier de la commune.
             dossier_ppt=str(dossier).strip().strip("/\\") if dossier is not None else defaut.dossier_ppt,

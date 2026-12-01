@@ -28,13 +28,14 @@ def test_csv_ppt_vierges_toutes_colonnes(source, tmp_path):
     lignes = list(csv.reader(io.StringIO(brut.decode("utf-8-sig")), delimiter=";"))
     entetes = lignes[0]
     assert entetes[:len(ENTETES_FIXES)] == ENTETES_FIXES
-    assert entetes[len(ENTETES_FIXES):] == ["Date Analyse", "ID imm", "INSEE", "Adresse", "ID erreur", "CDP",
+    assert entetes[len(ENTETES_FIXES):] == ["Date Analyse", "ID imm", "INSEE", "Adresse", "Analyse nombre de Logement", "ID erreur", "CDP",
                                             "Audit", "Date audit", "Auditeur", "Validation finale",
-                                            "Audit (K)", "auditeur (L)"]
+                                            "Audit (L)", "auditeur (M)"]
     assert len(lignes) == 2                                      # une seule ligne à PPT vierge
     valeurs = dict(zip(entetes[len(ENTETES_FIXES):], lignes[1][len(ENTETES_FIXES):]))
     assert lignes[1][:5] == ["Dep04", "04001", "ID-04001000003C", "04001_2", "4"]
-    assert lignes[1][7] == "Sans image (vierge)"
+    assert lignes[1][5] == "IPE et SNA NOK"
+    assert lignes[1][8] == "Sans image (vierge)"
     assert valeurs["Adresse"] == "1 RUE X"
 
 

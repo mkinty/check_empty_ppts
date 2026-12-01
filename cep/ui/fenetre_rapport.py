@@ -4,7 +4,7 @@
       barre de répartition ;
     - tableau des communes, triable, filtrable par texte et par état ;
     - pour la commune sélectionnée : ses lignes ciblées (ID imm, ID erreur,
-      ligne, CDP, Auditeur, statut du PPT, détail), filtrables par statut ;
+      ligne, Analyse nombre de Logement, CDP, Auditeur, statut du PPT, détail), filtrables par statut ;
     - **un clic sur une ligne ouvre son PPT** (PowerPoint, ou PowerPoint Online
       pour SharePoint) ; case « Ouvrir le PPT au clic » pour le désactiver ;
     - copie des ID imm à PPT vierge (commune, communes affichées, ou lignes
@@ -41,6 +41,7 @@ _DETAIL = [
     ("imm", "ID imm", 128, "w"),
     ("id", "ID erreur", 96, "w"),
     ("ligne", "Ligne", 50, "e"),
+    ("analyse", "Analyse nombre de Logement", 170, "w"),
     ("cdp", "CDP", 104, "w"),
     ("auditeur", "Auditeur", 104, "w"),
     ("statut", "Statut PPT", 150, "w"),
@@ -362,7 +363,7 @@ class FenetreRapport(tk.Toplevel):
         for l in self._lignes_affichees(c):
             ep = p.etat_ppt(l)
             self.detail.insert("", "end", iid=f"{c.commune}{_SEP}{l.ligne}", tags=(ep.cle,),
-                               values=(l.id_imm, l.id_erreur, l.ligne, l.cdp, l.auditeur, ep.texte, l.detail))
+                               values=(l.id_imm, l.id_erreur, l.ligne, l.analyse_log, l.cdp, l.auditeur, ep.texte, l.detail))
         ids = c.ids_imm_vierges
         self.btn_copier_commune.config(state="normal" if ids else "disabled",
                                        text=f"📋 Copier les ID imm vierges ({p.nombre(len(ids))})")

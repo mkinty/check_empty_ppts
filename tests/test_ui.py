@@ -63,8 +63,9 @@ def test_parcours_complet(app, tmp_path, monkeypatch):
     lignes = [fenetre.detail.item(i, "values") for i in fenetre.detail.get_children()]
     assert [v[0] for v in lignes] == ["ID-04001000001A", "ID-04001000002B", "ID-04001000003C",
                                       "ID-04001000006F", "ID-04001000007G"]
-    assert lignes[2][1:5] == ("04001_2", "4", "IA BABAYAGA", "IA BABAYAGA")
-    assert "vierge" in lignes[2][5]
+    assert fenetre.detail["columns"][2:5] == ("ligne", "analyse", "cdp")      # entre Ligne et CDP
+    assert lignes[2][1:6] == ("04001_2", "4", "IPE et SNA NOK", "IA BABAYAGA", "IA BABAYAGA")
+    assert "vierge" in lignes[2][6]
 
     # Clic sur une ligne → ouverture du PPT (une seule fois malgré un double-clic).
     ouverts = []

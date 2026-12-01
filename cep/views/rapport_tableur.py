@@ -2,7 +2,7 @@
 
 Une ligne exportée = une ligne ciblée du fichier audit (un ID imm), avec :
 
-    Dép. · Commune · ID imm · ID erreur · Ligne · CDP · Auditeur · Statut PPT ·
+    Dép. · Commune · ID imm · ID erreur · Ligne · Analyse nombre de Logement · CDP · Auditeur · Statut PPT ·
     Détail · Lien PPT · Fichier audit   +   **toutes les colonnes du fichier audit**
 
 Les colonnes du fichier audit sont réunies par libellé d'en-tête, dans l'ordre de
@@ -34,7 +34,7 @@ from . import presentation as p
 
 VIERGES, TOUTES = "vierges", "toutes"
 
-ENTETES_FIXES = ["Dép.", "Commune", "ID imm", "ID erreur", "Ligne", "CDP", "Auditeur", "Statut PPT",
+ENTETES_FIXES = ["Dép.", "Commune", "ID imm", "ID erreur", "Ligne", "Analyse nombre de Logement", "CDP", "Auditeur", "Statut PPT",
                  "Détail", "Lien PPT", "Fichier audit"]
 
 _COULEURS = {
@@ -68,7 +68,7 @@ def tableau(rapport: RapportAudit, categorie: str = VIERGES,
     entetes = ENTETES_FIXES + fichier
     rangees, statuts = [], []
     for c, l in lignes:
-        rangee = [f"Dep{c.departement}", c.commune, l.id_imm, l.id_erreur, l.ligne, l.cdp, l.auditeur,
+        rangee = [f"Dep{c.departement}", c.commune, l.id_imm, l.id_erreur, l.ligne, l.analyse_log, l.cdp, l.auditeur,
                   p.etat_ppt(l).libelle, l.detail, l.lien or l.ppt, c.chemin]
         if fichier:
             valeurs = dict(zip(c.entetes, l.valeurs))
@@ -159,7 +159,7 @@ def _lignes(ws, r: RapportAudit, categorie: str, avec_fichier: bool) -> None:
         if str(lien.value or "").startswith(("http://", "https://")):
             lien.hyperlink = lien.value
             lien.font = Font(color="0563C1", underline="single")
-    _tableau(ws, [8, 9, 18, 13, 7, 14, 14, 20, 34, 40, 40] + [16] * (len(entetes) - len(ENTETES_FIXES)))
+    _tableau(ws, [8, 9, 18, 13, 7, 22, 14, 14, 20, 34, 40, 40] + [16] * (len(entetes) - len(ENTETES_FIXES)))
 
 
 def _communes(ws, r: RapportAudit) -> None:

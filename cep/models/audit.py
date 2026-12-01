@@ -68,6 +68,7 @@ class LigneCible:
     id_erreur: str
     cdp: str
     auditeur: str
+    analyse_log: str = ""         # « Analyse nombre de Logement »
     statut: StatutPpt = StatutPpt.ABSENT
     detail: str = ""
     ppt: str = ""                 # chemin local, ou adresse SharePoint du PPT (vide si introuvable)
