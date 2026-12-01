@@ -1,0 +1,17 @@
+[project]
+name = "check-empty-ppts"
+version = "1.0.0"
+description = "Audit des PPT « cas d'analyse » des lignes IA BABAYAGA : avec image ou vierges, export Excel / CSV"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "openpyxl>=3.1",
+    "pillow>=10.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
