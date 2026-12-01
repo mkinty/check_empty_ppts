@@ -106,3 +106,27 @@ def test_case_la_poste(app):
     assert app.rapport.la_poste and app.rapport.nb_vierges == 1
     assert app.params.la_poste                                     # mémorisé
     app.fenetre_rapport.destroy()
+
+
+def test_relance_des_communes_non_auditees(app):
+    """Fin d'audit avec des communes non auditées (réseau) : relance proposée, fusionnée au rapport."""
+    from cep.models.audit import AuditCommune, RapportAudit, StatutAudit
+
+    attendre(app)
+    app._detecter_communes()
+    attendre(app)
+    app._lancer_audit(["04001"])
+    attendre(app)
+    app.update()
+    app.fenetre_rapport.withdraw()
+    coupee = AuditCommune("2A004", "2A", StatutAudit.ERREUR, message="non auditée — à relancer", reseau=True)
+    partiel = RapportAudit(communes=[coupee], colonnes=app.rapport.colonnes)
+    demandes = []
+    app.demander_relance = lambda n: demandes.append(n) or True
+    app._fin_audit(partiel, fusionner=True)
+    attendre(app)
+    app.update()
+    assert demandes == [1] and "non auditée(s) faute de réseau" in journal(app)
+    assert [c.commune for c in app.rapport.communes] == ["04001", "2A004"]
+    assert not app.rapport.non_auditees_reseau and app.rapport.commune("2A004").lisible
+    app.fenetre_rapport.destroy()

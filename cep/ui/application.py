@@ -29,7 +29,7 @@ from ..models.audit import PAR_ID_ERREUR, PAR_ID_IMM, AuditCommune, RapportAudit
 from ..models.source import LOCAL, SourceAudit
 from ..services import detection, sharepoint, sharepoint_rest
 from ..services.acces import acces_pour
-from ..services.audit import TELECHARGEMENT_INTERDIT, auditer_communes
+from ..services.audit import ATTENTE_MAX_S, SONDE_S, TELECHARGEMENT_INTERDIT, GardeReseau, auditer_communes
 from ..services.export import FORMATS, exporter, nom_fichier_defaut, ouvrir_fichier
 from ..services.import_liste import COLONNES_ID, COLONNES_ID_IMM, COLONNES_INSEE
 from ..views import presentation as p
@@ -635,16 +635,19 @@ class Application(tk.Tk):
                       lambda verif: self._remplir_communes(verif.trouvees))
 
     # ══ Audit ═════════════════════════════════════════════════════
-    def _lancer_audit(self, communes: list[str] | None = None) -> None:
+    def _lancer_audit(self, communes: list[str] | None = None, fusionner: bool = False) -> None:
+        """``fusionner`` : ré-audit de quelques communes, fusionné dans le rapport en cours."""
         if self.occupe or not self._verifier_racine():
             return
+        fusionner = fusionner and self.rapport is not None
         communes = communes if communes is not None else self._communes_choisies()
         if not communes:
             messagebox.showinfo("Audit", "Sélectionnez au moins une commune (étape 2).", parent=self)
             return
         self._sauver_selection()
         self._debut_traitement()
-        self._vider_journal_ui()
+        if not fusionner:
+            self._vider_journal_ui()
         source, params, la_poste = self._source(), self.params, self.var_la_poste.get()
         ids = self._ids_pour(communes)
         self.journaliser(f"🚀 Audit de {len(communes)} commune(s)" + (" — 📮 La Poste" if la_poste else ""),
@@ -656,29 +659,48 @@ class Application(tk.Tk):
         self.journaliser(f"🔎 Lignes ciblées : {params.colonnes.libelle_regle()}", Couleurs.TEXTE_SECONDAIRE)
         self.journaliser(SEPARATEUR, Couleurs.SEPARATEUR)
         threading.Thread(target=self._executer_audit, args=(communes, source, params, la_poste, ids,
-                                                             self.type_cibles), daemon=True).start()
+                                                             self.type_cibles, fusionner), daemon=True).start()
+
+    def _etat_reseau(self, etat: str) -> None:
+        messages = {
+            "coupure": (f"📡 Réseau / SharePoint injoignable — audit en pause, nouvel essai toutes les "
+                        f"{SONDE_S} s (abandon après {ATTENTE_MAX_S // 60} min)", Couleurs.AVERTISSEMENT),
+            "retabli": ("📡 Réseau rétabli — reprise de l'audit (les communes interrompues sont relancées)",
+                        Couleurs.SUCCES),
+            "abandon": ("📡 Réseau toujours coupé — les communes restantes sont marquées « non auditées »",
+                        Couleurs.ERREUR),
+        }
+        if etat in messages:
+            self.journaliser(*messages[etat])
 
     def _executer_audit(self, communes, source: SourceAudit, params: Parametres, la_poste: bool, ids,
-                        type_ids: str) -> None:
+                        type_ids: str, fusionner: bool = False) -> None:
         try:
             with acces_pour(source, la_poste, params.colonnes.dossier_ppt) as acces:
+                garde = GardeReseau(getattr(acces, "sonder", lambda: True), self._arret.is_set,
+                                    on_etat=self._etat_reseau)
                 rapport = auditer_communes(
                     communes, source, acces, params.colonnes, la_poste=la_poste,
                     on_progression=self._progresser,
                     on_resultat=lambda r: self.journaliser(*_ligne_audit(r)),
                     doit_arreter=self._arret.is_set,
                     paralleles=params.paralleles, paralleles_ppt=params.paralleles_ppt,
-                    ids=ids, type_ids=type_ids,
+                    ids=ids, type_ids=type_ids, garde=garde,
                 )
         except Exception as exc:  # noqa: BLE001 — filet de sécurité
             message = str(exc) or exc.__class__.__name__
             self.journaliser(f"❌ Audit interrompu : {message}", Couleurs.ERREUR)
             self.planifier(self._fin_traitement)
             return
-        self.planifier(lambda: self._fin_audit(rapport))
+        self.planifier(lambda: self._fin_audit(rapport, fusionner))
 
-    def _fin_audit(self, rapport: RapportAudit) -> None:
+    def _fin_audit(self, rapport: RapportAudit, fusionner: bool = False) -> None:
         interrompu = self._arret.is_set()
+        if fusionner and self.rapport is not None:
+            precedent = self.rapport
+            precedent.remplacer(rapport.communes)
+            precedent.duree += rapport.duree
+            rapport = precedent
         self.rapport = rapport
         self.journaliser(SEPARATEUR, Couleurs.SEPARATEUR)
         for ligne in p.resume(rapport):
@@ -694,8 +716,20 @@ class Application(tk.Tk):
                                    sharepoint_rest.TelechargementInterdit.EXPLICATION, parent=self)
         if self.fenetre_rapport is not None and self.fenetre_rapport.winfo_exists():
             self.fenetre_rapport.rafraichir(rapport)
+        a_relancer = rapport.non_auditees_reseau
+        if a_relancer:
+            self.journaliser(f"📡 {p.nombre(len(a_relancer))} commune(s) non auditée(s) faute de réseau — "
+                             "à relancer (le rapport les compte « en échec »)", Couleurs.AVERTISSEMENT)
         if not interrompu:
             self._afficher_rapport()
+        if a_relancer and not interrompu and self.demander_relance(len(a_relancer)):
+            self._lancer_audit(a_relancer, fusionner=True)
+
+    def demander_relance(self, nombre: int) -> bool:
+        return messagebox.askyesno(
+            "Communes non auditées",
+            f"{nombre} commune(s) n'ont pas pu être auditées : le réseau ou SharePoint était injoignable.\n\n"
+            "Les relancer maintenant ? Leurs résultats seront ajoutés au rapport actuel.", parent=self)
 
     def _arreter(self) -> None:
         self._arret.set()

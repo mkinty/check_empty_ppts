@@ -138,6 +138,10 @@ class AccesFichiers:
     def ouvrir_ppt(self, reference: str):
         return reference
 
+    def sonder(self) -> bool:
+        """La source répond-elle ? (reprise après une coupure réseau)"""
+        return os.path.isdir(self.racine)
+
     def lien_ppt(self, reference: str) -> str:
         if self.source.mode == WEBDAV:
             adresse = self.adresse(reference)
@@ -163,6 +167,8 @@ class AccesApi(AccesFichiers):
         self._temp = ""
         self._compteur = 0
         self._verrou = threading.Lock()
+        self._verrou_arbo = threading.Lock()
+        self._arbo_audit: dict[str, list[dict]] | None = None
         self.interdit = ""
 
     def __enter__(self) -> "AccesApi":
@@ -176,8 +182,14 @@ class AccesApi(AccesFichiers):
     def dossier(self, commune: str) -> str:
         return dossier_commune_serveur(self.racine_srv, commune, self.la_poste)
 
-    def _arbo(self, forcer: bool = False) -> dict[str, list[dict]]:
-        return self.client.arborescence(self.racine, forcer=forcer)
+    def _arbo(self) -> dict[str, list[dict]]:
+        # Lue une seule fois pour tout l'audit (un seul thread la charge) : la relire toutes
+        # les 10 min, c'était ~100 requêtes par rechargement, en plein audit, par plusieurs threads.
+        if self._arbo_audit is None:
+            with self._verrou_arbo:
+                if self._arbo_audit is None:
+                    self._arbo_audit = self.client.arborescence(self.racine)
+        return self._arbo_audit
 
     def existe(self, commune: str) -> bool:
         return commune.strip().upper() in self._arbo()
@@ -248,6 +260,9 @@ class AccesApi(AccesFichiers):
 
     def lien_ppt(self, reference: str) -> str:
         return lien_ouverture(self.client.hote, reference)
+
+    def sonder(self) -> bool:
+        return self.client.sonder(self.racine_srv)
 
 
 def acces_pour(source: SourceAudit, la_poste: bool = False, dossier_ppt: str = "analyse") -> AccesFichiers:

@@ -122,6 +122,16 @@ l'image du cadre, grâce à l'en-tête HTTP `Range` : **2 requêtes et environ 1
 PPT au lieu de 2 Mo**, soit environ 16 fois moins. Si le serveur ignore `Range`, le
 fichier est lu en entier, sans erreur.
 
+**Gros volumes et coupures réseau.** Une requête qui échoue pour une raison passagère
+(réseau ou DNS coupé, VPN, délai dépassé, limitation de débit SharePoint 429 avec
+`Retry-After`, erreurs 5xx) est relancée jusqu'à 6 fois en environ 1 min 40. Si le
+serveur reste injoignable, l'audit **se met en pause** : SharePoint est sondé toutes les
+15 s, et les communes interrompues sont relancées dès que le réseau revient. Un échec
+réseau n'est jamais compté comme un PPT « illisible ». Après 15 min de coupure, les
+communes restantes sont marquées « non auditées », et l'outil propose de les relancer
+en fin d'audit ; leurs résultats sont alors ajoutés au rapport existant. La liste des
+communes et des fichiers n'est lue qu'une fois par audit.
+
 L'outil ne fait que **lire** : il n'écrit jamais sur SharePoint. L'accès conditionnel de
 l'organisation (« téléchargement interdit depuis cet appareil ») est signalé une seule
 fois, avec la marche à suivre.

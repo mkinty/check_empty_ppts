@@ -15,8 +15,10 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+import http.client
 import json
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -32,6 +34,18 @@ _SITE = re.compile(r"^/(sites|teams|personal|portals)/[^/]+", re.I)
 
 class AuthentificationRequise(PermissionError):
     """La session SharePoint est absente, expirée, ou n'ouvre pas ce dossier."""
+
+
+class ReseauIndisponible(ConnectionError):
+    """Le serveur reste injoignable après plusieurs essais (réseau, DNS, VPN coupés)."""
+
+
+# Pauses entre deux essais d'une requête qui échoue pour une raison passagère (≈ 1 min 40 au total).
+ATTENTES_S = (2, 5, 10, 20, 30, 30)
+# Codes HTTP passagers : limitation de débit (429) et indisponibilités du serveur.
+_CODES_PASSAGERS = {429, 500, 502, 503, 504}
+_ERREURS_RESEAU = (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError,
+                   http.client.HTTPException)
 
 
 class TelechargementInterdit(PermissionError):
@@ -71,18 +85,55 @@ class ClientSharePoint:
         self.base = (base or f"https://{self.hote}").rstrip("/")
         self._arborescences: dict[str, tuple[float, dict[str, list[dict]]]] = {}
         self._verrou_arbo = threading.Lock()
+        self._verrou_chargement = threading.Lock()
+        self.attentes_s: tuple[float, ...] = ATTENTES_S
+        self.dormir = time.sleep
 
     # ── Requêtes ──────────────────────────────────────────────────
     def _requete(self, chemin: str, binaire: bool = False) -> bytes:
         return self._echange(chemin, binaire=binaire)[0]
 
-    def _echange(self, chemin: str, binaire: bool = False, entetes: dict | None = None) -> tuple[bytes, dict]:
+    def _echange(self, chemin: str, binaire: bool = False, entetes: dict | None = None,
+                 essais: int | None = None) -> tuple[bytes, dict]:
+        """Requête GET, **relancée** si l'échec est passager : coupure réseau, DNS, délai
+        dépassé, limitation de débit SharePoint (429, avec ``Retry-After``) ou 5xx.
+        Après le dernier essai : :class:`ReseauIndisponible` (réseau) ou l'erreur HTTP."""
+        attentes = self.attentes_s if essais is None else self.attentes_s[:max(essais - 1, 0)]
+        for numero in range(len(attentes) + 1):
+            try:
+                return self._echange_unique(chemin, binaire, entetes)
+            except _Passager as exc:
+                if numero >= len(attentes):
+                    if exc.code is None:
+                        raise ReseauIndisponible(f"serveur SharePoint injoignable ({exc.cause})") from None
+                    self._erreur(exc.code, exc.corps, exc.raison, chemin)
+                self.dormir(max(attentes[numero], min(exc.reessayer_apres or 0, 120)))
+        raise AssertionError("inaccessible")  # pragma: no cover
+
+    def sonder(self, chemin_serveur: str) -> bool:
+        """Un seul essai, sans attente : le serveur répond-il de nouveau ?"""
+        try:
+            self._echange(self._api(chemin_serveur, "GetFolderByServerRelativePath", "?$select=Exists"),
+                          essais=1)
+            return True
+        except (AuthentificationRequise, TelechargementInterdit, FileNotFoundError):
+            return True                         # le serveur répond (le reste sera signalé ailleurs)
+        except OSError:
+            return False
+
+    def _echange_unique(self, chemin: str, binaire: bool, entetes: dict | None) -> tuple[bytes, dict]:
         accept = {"Accept": "application/octet-stream" if binaire else "application/json;odata=nometadata"}
         if self.transport is not None:
-            statut, corps, reponse = self.transport("GET", f"{self.base}{chemin}", {**accept, **(entetes or {})},
-                                                    None, self.delai_s)
+            try:
+                statut, corps, reponse = self.transport("GET", f"{self.base}{chemin}",
+                                                        {**accept, **(entetes or {})}, None, self.delai_s)
+            except _ERREURS_RESEAU as exc:
+                raise _Passager(getattr(exc, "reason", None) or exc) from None
             if statut == 0:
                 raise AuthentificationRequise("session SharePoint absente ou expirée")
+            if statut in _CODES_PASSAGERS:
+                raise _Passager(f"HTTP {statut}", statut, corps.decode("utf-8", errors="replace"), "",
+                                _retry_after(reponse))
             if statut >= 400:
                 self._erreur(statut, corps.decode("utf-8", errors="replace"), "", chemin)
             return corps, reponse
@@ -98,7 +149,12 @@ class ClientSharePoint:
                     raise AuthentificationRequise("session SharePoint absente ou expirée")
                 return reponse.read(), dict(reponse.headers.items())
         except urllib.error.HTTPError as exc:
+            if exc.code in _CODES_PASSAGERS:
+                raise _Passager(f"HTTP {exc.code}", exc.code, _corps(exc), exc.reason,
+                                _retry_after(dict(exc.headers.items()) if exc.headers else {})) from None
             self._erreur(exc.code, _corps(exc), exc.reason, chemin)
+        except _ERREURS_RESEAU as exc:
+            raise _Passager(getattr(exc, "reason", None) or exc) from None
 
     @staticmethod
     def _erreur(code: int, corps: str, raison, chemin: str):
@@ -183,6 +239,14 @@ class ClientSharePoint:
             memo = self._arborescences.get(racine)
             if memo and not forcer and time.monotonic() - memo[0] < age_max_s:
                 return memo[1]
+        with self._verrou_chargement:          # un seul chargement à la fois
+            with self._verrou_arbo:
+                memo = self._arborescences.get(racine)
+            if memo and not forcer and time.monotonic() - memo[0] < age_max_s:
+                return memo[1]
+            return self._charger_arborescence(racine, paralleles)
+
+    def _charger_arborescence(self, racine: str, paralleles: int) -> dict[str, list[dict]]:
         departements = [d for d in self.dossiers(racine) if est_dossier_departement(d)]
         with ThreadPoolExecutor(max_workers=max(1, min(paralleles, len(departements) or 1))) as pool:
             contenus = list(pool.map(lambda d: self.dossiers_et_fichiers(f"{racine}/{d}"), departements))
@@ -196,6 +260,24 @@ class ClientSharePoint:
 
     def url(self, chemin_serveur: str) -> str:
         return f"https://{self.hote}{quote(chemin_serveur, safe='/')}"
+
+
+class _Passager(Exception):
+    """Échec qui mérite un nouvel essai (interne à :meth:`ClientSharePoint._echange`)."""
+
+    def __init__(self, cause, code: int | None = None, corps: str = "", raison="",
+                 reessayer_apres: float | None = None):
+        super().__init__(str(cause))
+        self.cause, self.code, self.corps, self.raison = cause, code, corps, raison
+        self.reessayer_apres = reessayer_apres
+
+
+def _retry_after(entetes: dict) -> float | None:
+    valeur = next((v for k, v in (entetes or {}).items() if k.lower() == "retry-after"), None)
+    try:
+        return float(valeur) if valeur is not None else None
+    except ValueError:
+        return None
 
 
 # ── Règles des fichiers audit, appliquées aux listes de l'API ─────

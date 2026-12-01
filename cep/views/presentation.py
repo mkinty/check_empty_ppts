@@ -91,7 +91,9 @@ def resume(r: RapportAudit) -> list[str]:
     """Bilan en quelques lignes (journal, étape 3)."""
     lignes = [
         f"{nombre(r.nb_communes)} commune(s) auditée(s) — {nombre(len(r.communes_avec_vierges))} avec PPT vierge(s), "
-        f"{nombre(len(r.en_echec))} en échec",
+        f"{nombre(len(r.en_echec))} en échec"
+        + (f" (dont {nombre(len(r.non_auditees_reseau))} non auditée(s) faute de réseau)"
+           if r.non_auditees_reseau else ""),
         f"{nombre(r.nb_lignes)} ligne(s) « {r.colonnes.valeur_cible} » — {nombre(r.nb_avec_image)} avec image, "
         f"{nombre(r.nb_vierges)} sans image (vierge) ({pourcent(r.taux_vierges)}), "
         f"{nombre(r.nb_manquants)} PPT introuvable(s) / illisible(s)",

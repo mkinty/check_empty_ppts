@@ -95,6 +95,7 @@ class AuditCommune:
     duree: float = 0.0
     ids_demandes: list[str] = field(default_factory=list)
     ids_introuvables: list[str] = field(default_factory=list)
+    reseau: bool = False          # non auditée : serveur injoignable (à relancer)
 
     @property
     def lisible(self) -> bool:
@@ -164,6 +165,11 @@ class RapportAudit:
 
     def commune(self, code: str) -> AuditCommune | None:
         return next((c for c in self.communes if c.commune == code), None)
+
+    @property
+    def non_auditees_reseau(self) -> list[str]:
+        """Communes non auditées faute de réseau : à relancer telles quelles."""
+        return [c.commune for c in self.communes if c.reseau]
 
     def remplacer(self, communes: list[AuditCommune]) -> None:
         """Remplace (ou ajoute) des communes ré-auditées, en gardant l'ordre."""

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+import threading
 import time
 
 from ..constantes import nom_ppt
@@ -34,6 +35,80 @@ from .identifiants import normaliser_id
 from .lecture_excel import ColonneAbsente, OngletIntrouvable, lire_fichier
 
 TELECHARGEMENT_INTERDIT = "téléchargement interdit depuis cet appareil"
+RESEAU_INDISPONIBLE = "non auditée : réseau indisponible"
+
+# Coupure réseau : le serveur est sondé toutes les SONDE_S secondes, pendant ATTENTE_MAX_S au plus.
+SONDE_S = 15
+ATTENTE_MAX_S = 15 * 60
+
+
+class GardeReseau:
+    """Met l'audit en pause pendant une coupure réseau, au lieu d'échouer commune après commune.
+
+    Une commune qui échoue faute de réseau signale la coupure ; les autres threads
+    attendent alors que le serveur réponde de nouveau (un seul le sonde). Si la
+    coupure dure plus de ``attente_max_s``, l'audit abandonne les communes
+    restantes : elles sont marquées « non auditées » pour être relancées.
+    """
+
+    def __init__(self, sonder: Callable[[], bool], doit_arreter: Callable[[], bool] = lambda: False,
+                 sonde_s: float = SONDE_S, attente_max_s: float = ATTENTE_MAX_S,
+                 on_etat: Callable[[str], None] | None = None, horloge=time.monotonic):
+        self._sonder, self._arret = sonder, doit_arreter
+        self.sonde_s, self.attente_max_s = sonde_s, attente_max_s
+        self.on_etat = on_etat
+        self._horloge = horloge
+        self._condition = threading.Condition()
+        self._coupe = False
+        self._sondeur = False
+        self.abandon = False
+        self.nb_coupures = 0
+
+    def signaler_coupure(self) -> None:
+        with self._condition:
+            if self._coupe or self.abandon:
+                return
+            self._coupe = True
+            self.nb_coupures += 1
+        if self.on_etat:
+            self.on_etat("coupure")
+
+    def disponible(self) -> bool:
+        """Attend la fin d'une coupure en cours. ``False`` : abandon (ou arrêt demandé)."""
+        with self._condition:
+            if not self._coupe:
+                return not self.abandon
+            if self._sondeur:
+                while self._coupe and not self.abandon and not self._arret():
+                    self._condition.wait(timeout=1)
+                return not self._coupe and not self.abandon
+            self._sondeur = True
+        retabli = False
+        try:
+            fin = self._horloge() + self.attente_max_s
+            while not self._arret():
+                if self._sonder():
+                    retabli = True
+                    break
+                if self._horloge() >= fin:
+                    break
+                self._attendre(self.sonde_s)
+        finally:
+            with self._condition:
+                self._sondeur = False
+                if retabli:
+                    self._coupe = False
+                elif not self._arret():
+                    self.abandon = True
+                self._condition.notify_all()
+        if self.on_etat:
+            self.on_etat("retabli" if retabli else ("abandon" if self.abandon else "arret"))
+        return retabli
+
+    def _attendre(self, secondes: float) -> None:
+        fin = self._horloge() + secondes
+        while not self._arret() and self._horloge() < fin:
+            time.sleep(min(1.0, max(fin - self._horloge(), 0.01)))
 
 
 def auditer_communes(
@@ -49,11 +124,14 @@ def auditer_communes(
     paralleles_ppt: int = 8,
     ids: dict[str, list[str]] | None = None,
     type_ids: str = "id_erreur",
+    garde: GardeReseau | None = None,
 ) -> RapportAudit:
     debut = time.perf_counter()
     rapport = RapportAudit(source=source, la_poste=la_poste, colonnes=colonnes,
                            par_ids=ids is not None, type_ids=type_ids)
     total = len(communes)
+    if garde is None:
+        garde = GardeReseau(getattr(acces, "sonder", lambda: True), doit_arreter)
     resultats: dict[str, AuditCommune] = {}
     with ThreadPoolExecutor(max_workers=max(1, paralleles), thread_name_prefix="cep-commune") as pool, \
             ThreadPoolExecutor(max_workers=max(1, paralleles_ppt), thread_name_prefix="cep-ppt") as pool_ppt:
@@ -61,7 +139,7 @@ def auditer_communes(
         for code in communes:
             voulus = None if ids is None else ids.get(code, [])
             taches[pool.submit(_auditer_si_pas_arrete, code, acces, colonnes, pool_ppt, voulus, type_ids,
-                               doit_arreter)] = code
+                               doit_arreter, garde)] = code
         fait = 0
         for tache in as_completed(taches):
             code = taches[tache]
@@ -81,10 +159,24 @@ def auditer_communes(
     return rapport
 
 
-def _auditer_si_pas_arrete(code, acces, colonnes, pool_ppt, voulus, type_ids, doit_arreter):
-    if doit_arreter():
-        return None
-    return auditer_commune(code, acces, colonnes, pool_ppt, voulus, type_ids, doit_arreter)
+def _auditer_si_pas_arrete(code, acces, colonnes, pool_ppt, voulus, type_ids, doit_arreter, garde):
+    """Audite une commune ; pendant une coupure réseau, attend son retour puis recommence."""
+    while True:
+        if doit_arreter():
+            return None
+        if not garde.disponible():
+            if doit_arreter():
+                return None
+            return _non_auditee(code, voulus, "coupure réseau trop longue, audit abandonné")
+        resultat = auditer_commune(code, acces, colonnes, pool_ppt, voulus, type_ids, doit_arreter)
+        if not resultat.reseau:
+            return resultat
+        garde.signaler_coupure()                # puis nouvel essai une fois le réseau revenu
+
+
+def _non_auditee(code: str, voulus, raison: str) -> AuditCommune:
+    return AuditCommune(code, code[:2], StatutAudit.ERREUR, ids_demandes=list(voulus or []),
+                        message=f"{RESEAU_INDISPONIBLE} ({raison}) — à relancer", reseau=True)
 
 
 def auditer_commune(
@@ -104,6 +196,8 @@ def auditer_commune(
         c.statut, c.message = StatutAudit.ERREUR, f"{TELECHARGEMENT_INTERDIT} ({exc})"
     except rest.AuthentificationRequise as exc:
         c.statut, c.message = StatutAudit.ERREUR, f"session SharePoint expirée : reconnectez-vous ({exc})"
+    except rest.ReseauIndisponible as exc:
+        c = _non_auditee(code, voulus, str(exc))
     c.duree = time.perf_counter() - debut
     return c
 
@@ -125,7 +219,7 @@ def _lire_commune(c, acces, colonnes, pool_ppt, voulus, type_ids, doit_arreter) 
         c.statut, c.message = StatutAudit.ERREUR, str(exc)
         c.ids_introuvables = list(c.ids_demandes)
         return
-    except (rest.TelechargementInterdit, rest.AuthentificationRequise):
+    except (rest.TelechargementInterdit, rest.AuthentificationRequise, rest.ReseauIndisponible):
         raise
     except Exception as exc:  # noqa: BLE001 — fichier corrompu, verrouillé…
         c.statut, c.message = StatutAudit.ERREUR, f"fichier audit illisible : {exc}"
@@ -167,8 +261,16 @@ def _lire_commune(c, acces, colonnes, pool_ppt, voulus, type_ids, doit_arreter) 
         else:
             analyses[cle] = pool_ppt.submit(_analyser, acces, reference, doit_arreter)
 
-    for cle, analyse in analyses.items():
-        resultat = analyse.result() if isinstance(analyse, Future) else analyse
+    erreur = None
+    resultats: dict[str, AnalysePpt] = {}
+    for cle, analyse in analyses.items():          # tout attendre, même après une erreur
+        try:
+            resultats[cle] = analyse.result() if isinstance(analyse, Future) else analyse
+        except Exception as exc:  # noqa: BLE001 — relancée ci-dessous
+            erreur = erreur or exc
+    if erreur is not None:
+        raise erreur
+    for cle, resultat in resultats.items():
         for ligne in par_ppt[cle]:
             ligne.statut, ligne.detail = resultat.statut, resultat.detail
 
@@ -178,7 +280,7 @@ def _analyser(acces: AccesFichiers, reference: str, doit_arreter: Callable[[], b
         return AnalysePpt(StatutPpt.ILLISIBLE, "audit arrêté avant la lecture de ce PPT")
     try:
         return analyser_ppt(acces.ouvrir_ppt(reference))
-    except (rest.TelechargementInterdit, rest.AuthentificationRequise):
+    except (rest.TelechargementInterdit, rest.AuthentificationRequise, rest.ReseauIndisponible):
         raise
     except FileNotFoundError:
         return AnalysePpt(StatutPpt.ABSENT, "PPT introuvable au moment de sa lecture")
