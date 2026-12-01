@@ -174,19 +174,22 @@ class ClientSharePoint:
         valeur = quote(chemin_serveur.replace("'", "''"), safe="/")
         return f"{site_de(chemin_serveur)}/_api/web/{ressource}(decodedurl='{valeur}'){suite}"
 
-    def _json(self, chemin: str) -> dict:
-        return json.loads(self._requete(chemin).decode("utf-8"))
+    def _json(self, chemin: str, essais: int | None = None) -> dict:
+        return json.loads(self._echange(chemin, essais=essais)[0].decode("utf-8"))
 
     # ── Dossiers et fichiers ──────────────────────────────────────
-    def dossier_existe(self, chemin_serveur: str) -> bool:
+    def dossier_existe(self, chemin_serveur: str, essais: int | None = None) -> bool:
         try:
             return bool(self._json(self._api(chemin_serveur, "GetFolderByServerRelativePath",
-                                              "?$select=Exists")).get("Exists"))
+                                              "?$select=Exists"), essais=essais).get("Exists"))
         except FileNotFoundError:
             return False
 
-    def verifier(self, chemin_serveur: str) -> None:
-        if not self.dossier_existe(chemin_serveur):
+    def verifier(self, chemin_serveur: str, essais: int | None = 1) -> None:
+        """Vérification de connexion : **un seul essai** par défaut. La connexion sonde en
+        boucle et bascule sur le navigateur si l'accès direct échoue : relancer chaque
+        sonde (≈ 1 min 40) retarderait cette bascule de plusieurs minutes."""
+        if not self.dossier_existe(chemin_serveur, essais=essais):
             raise FileNotFoundError(f"dossier introuvable sur SharePoint : {chemin_serveur}")
 
     def dossiers(self, chemin_serveur: str) -> list[str]:

@@ -153,3 +153,70 @@ def test_arborescence_chargee_une_seule_fois(serveur):
             t.join()
         listes_dep = [u for u in serveur.requetes[rest_requetes:] if "$expand=Files" in u]
     assert len(listes_dep) == len({u for u in listes_dep})   # pas de rechargement en double
+
+
+def test_verification_de_connexion_sans_relance(serveur):
+    """La connexion sonde en boucle puis bascule sur le navigateur : chaque sonde = 1 essai."""
+    coupure = Coupure(serveur, n=99)
+    c = client(coupure, attentes=(2, 5, 10, 20, 30, 30))
+    with pytest.raises(ReseauIndisponible):
+        c.verifier(RACINE_SRV)
+    assert coupure.echecs == 1 and c.dormies == []
+
+
+def test_connexion_navigateur_bascule_vite(serveur, monkeypatch):
+    """Accès direct impossible (proxy, SSL…) : bascule sur le navigateur sans attentes de relance."""
+    from cep.services import sharepoint
+
+    class Nav:
+        cookies = staticmethod(lambda: [])
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def ouvert(self): return True
+        def page_sur(self, hote): return object()
+        def requete(self, hote, *args): return serveur(*args)
+
+    dormies = []
+
+    def fabrique(hote, cookies):
+        c = ClientSharePoint(hote, cookies, transport=None)
+        c.dormir = dormies.append
+        c._echange_unique = lambda *a: (_ for _ in ()).throw(rest._Passager(DNS.reason)) \
+            if c.transport is None else ClientSharePoint._echange_unique(c, *a)
+        return c
+    monkeypatch.setattr(sharepoint, "garder_navigateur", lambda *a: None)
+    monkeypatch.setattr(sharepoint, "fermer_navigateurs", lambda: None)
+    monkeypatch.setattr(sharepoint.time, "sleep", lambda s: None)
+    sharepoint.oublier_connexion()
+    src = sharepoint.connecter_navigateur(f"https://{HOTE}{RACINE_SRV}", fabrique=Nav, client_factory=fabrique)
+    assert src.lien and dormies == []
+    sharepoint.oublier_connexion()
+
+
+def test_sans_session_la_fenetre_de_connexion_s_ouvre_vite(monkeypatch):
+    """Page bloquée sur l'écran Microsoft : la phase sans fenêtre s'arrête en ~2 s, pas 15 s."""
+    from cep.services import sharepoint
+
+    horloge = [0.0]
+    monkeypatch.setattr(sharepoint.time, "monotonic", lambda: horloge[0])
+    monkeypatch.setattr(sharepoint.time, "sleep", lambda s: horloge.__setitem__(0, horloge[0] + s))
+    monkeypatch.setattr(sharepoint, "fermer_navigateurs", lambda: None)
+
+    class Nav:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def ouvert(self): return True
+        def cookies(self): return []
+        def page_sur(self, hote): return None
+        def url_courante(self): return "https://login.microsoftonline.com/x/oauth2/authorize?client_id=y"
+
+    def fabrique(hote, cookies):
+        c = ClientSharePoint(hote, cookies, transport=lambda *a: (401, b"{}", {}))
+        return c
+    sharepoint.oublier_connexion()
+    with pytest.raises(rest.AuthentificationRequise):
+        sharepoint.connecter_navigateur(f"https://{HOTE}{RACINE_SRV}", interactif=False, fabrique=Nav,
+                                        client_factory=fabrique)
+    assert horloge[0] <= 3.0
