@@ -481,10 +481,12 @@ class Application(tk.Tk):
             self, f"Auditer seulement des {nom}",
             (f"Collez les {nom} à auditer (séparés par des virgules, espaces ou retours à la ligne), "
              f"ou chargez un fichier (colonne « {nom} »). "
-             + ("La commune est donnée par les 5 caractères après « ID- » (ID-58006000005V → 58006). "
+             + ("La commune est donnée par le code INSEE de l'ID : 5 caractères après « ID- » "
+                "(ID-58006000005V → 58006) ou segment entre les deux premiers « / » "
+                "(IMB/04112/X/04L6 → 04112). "
                 if par_imm else "La commune est déduite du code INSEE en préfixe. ")
              + "Seules leurs lignes ciblées (CDP = Auditeur = valeur attendue) sont auditées."),
-            "ID-58006000005V  ID-2B030000006D" if par_imm else "13001_2, 13001_15  2A004_1",
+            "ID-58006000005V  IMB/04112/X/04L6" if par_imm else "13001_2, 13001_15  2A004_1",
             texte="\n".join(precedents),
             colonnes_fichier=COLONNES_ID_IMM if par_imm else COLONNES_ID,
         ).montrer()
@@ -500,13 +502,20 @@ class Application(tk.Tk):
                                  "ignorés :\n" + _apercu(list(saisie.absents)))
                 self.journaliser(f"⚠ {len(ids)} {nom} ignoré(s) : {len(saisie.absents)} commune(s) sans dossier",
                                  Couleurs.AVERTISSEMENT)
+            if saisie.non_reconnus:
+                problemes.append(f"{len(saisie.non_reconnus)} valeur(s) sans code INSEE lisible : leur commune "
+                                 "ne peut pas être déduite (formats acceptés : ID-<insee>…, IMB/<insee>/…) — "
+                                 "ignorée(s). Ajoutez leur commune à la main si besoin :\n"
+                                 + _apercu(saisie.non_reconnus))
+                self.journaliser(f"⚠ {len(saisie.non_reconnus)} {nom} sans code INSEE ignoré(s) : "
+                                 + ", ".join(saisie.non_reconnus[:5]), Couleurs.AVERTISSEMENT)
             if saisie.codes_sans_id:
                 problemes.append("Codes INSEE saisis sans numéro d'ID (format <insee>_<numéro>) — ignorés :\n"
                                  + _apercu(saisie.codes_sans_id))
             if problemes:
                 messagebox.showwarning(nom, "\n\n".join(problemes), parent=self)
             if not saisie.groupes:
-                format_ = "ID-58006000005V" if par_imm else "13001_2"
+                format_ = "ID-58006000005V ou IMB/04112/X/04L6" if par_imm else "13001_2"
                 messagebox.showinfo(nom, f"Aucun {nom} exploitable (format attendu : {format_}).", parent=self)
                 return
             self.ids_cibles = saisie.groupes

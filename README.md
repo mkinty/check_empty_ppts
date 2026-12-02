@@ -71,6 +71,14 @@ image : un PPT n'est jamais déclaré vierge sans avoir été examiné.
    `🎯 ID erreur…` ou `🆔 ID imm…` (audit limité aux ID collés ou chargés d'un fichier
    txt, csv ou xlsx). Comme dans audit_validation_finale, l'utilisateur ne choisit jamais
    de département.
+   - **Formats d'ID imm reconnus** : `ID-<insee><suite>` (`ID-58006000005V` → 58006) et
+     l'identifiant ARCEP `IMB/<insee>/<…>/<…>` (`IMB/04112/X/04L6` → 04112, segment entre
+     le premier et le deuxième `/`). Casse et espaces autour des `/` sont tolérés.
+   - Une valeur sans code INSEE lisible (ex. `SC-BAT-00LYL`) est signalée puis ignorée :
+     sa commune ne peut pas être déduite. Il faut alors ajouter la commune à la main.
+   - Un ID imm peut porter l'INSEE d'une commune voisine de celle dont le fichier audit le
+     contient (24 cas sur 7 769 lignes réelles). L'outil le cherche dans la commune de son
+     INSEE ; s'il n'y est pas, l'avertissement le rappelle.
 3. **Audit et rapport** : `▶ Lancer l'audit` (journal en temps réel, `■ Arrêter`), puis le
    rapport s'ouvre. `⚙️ Règle et colonnes` règle les libellés des colonnes, la valeur
    attendue, l'onglet, la ligne d'en-tête et le sous-dossier des PPT (`analyse`).
@@ -161,7 +169,7 @@ check_empty_ppts/
 │   │   ├── arborescence.py      #     chemins locaux / serveur, option La Poste, lien « :p:/r … ?web=1 »
 │   │   ├── acces.py             #     même interface : dossier local / WebDAV ou API SharePoint
 │   │   ├── detection.py         #     saisie et vérification des communes et des ID
-│   │   ├── identifiants.py      #     ID erreur / ID imm → commune
+│   │   ├── identifiants.py      #     ID erreur / ID imm (ID-…, IMB/…) → commune
 │   │   ├── lecture_excel.py     #     onglet « Audit » en un passage (repli openpyxl), en-têtes en double
 │   │   ├── lecture_rapide.py    #     lecture XML en flux (reprise de complete_excel_files)
 │   │   ├── analyse_ppt.py       #     image ou vierge (cadre vide du modèle, image unie)

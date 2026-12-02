@@ -16,6 +16,7 @@ from PIL import Image
 import pytest
 
 from cep.models import LOCAL, SourceAudit
+from cep.services.identifiants import insee_de_id_imm
 
 NS = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
       'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
@@ -105,7 +106,7 @@ def ecrire_audit(chemin: str, lignes: list[dict], entetes: list[str] = ENTETES, 
 
 def ligne(id_imm, id_erreur, cdp="IA BABAYAGA", auditeur="IA BABAYAGA", **autres) -> dict:
     return {"ID imm": id_imm, "ID erreur": id_erreur, "CDP": cdp, "Auditeur": auditeur,
-            "INSEE": (id_erreur or id_imm[3:8])[:5], "Adresse": "1 RUE X", **autres}
+            "INSEE": (id_erreur or insee_de_id_imm(id_imm))[:5], "Adresse": "1 RUE X", **autres}
 
 
 @pytest.fixture

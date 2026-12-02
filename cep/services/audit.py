@@ -313,7 +313,9 @@ def _restreindre(c: AuditCommune, lecture, lignes, voulus: list[str], type_ids: 
     if c.ids_introuvables:
         c.avertissements.append(f"{len(c.ids_introuvables)} ID saisi(s) absent(s) du fichier : "
                                 + ", ".join(c.ids_introuvables[:10])
-                                + ("…" if len(c.ids_introuvables) > 10 else ""))
+                                + ("…" if len(c.ids_introuvables) > 10 else "")
+                                + (" — un ID imm peut figurer dans le fichier d'une commune voisine "
+                                   "(son code INSEE n'est pas toujours celui du dossier)" if par_imm else ""))
     if hors_regle:
         c.avertissements.append(f"{len(hors_regle)} ID saisi(s) hors règle ({colonnes.libelle_regle()}) : "
                                 + ", ".join(hors_regle[:6]) + ("…" if len(hors_regle) > 6 else ""))

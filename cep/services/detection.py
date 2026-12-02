@@ -18,7 +18,9 @@ from dataclasses import dataclass, field
 import re
 
 from .acces import CommuneDetectee
-from .identifiants import codes_sans_id, groupes_depuis_texte, grouper_ids_imm, extraire_ids_imm
+from .identifiants import (
+    codes_sans_id, extraire_ids_imm, groupes_depuis_texte, grouper_ids_imm, ids_imm_non_reconnus,
+)
 
 _SEPARATEURS = re.compile(r"[\s,;|]+")
 
@@ -57,6 +59,7 @@ class SaisieIds:
     groupes: dict[str, list[str]] = field(default_factory=dict)    # communes trouvées → ID
     absents: dict[str, list[str]] = field(default_factory=dict)    # communes sans dossier → ID
     codes_sans_id: list[str] = field(default_factory=list)
+    non_reconnus: list[str] = field(default_factory=list)          # ID imm sans INSEE lisible
     trouvees: list[CommuneDetectee] = field(default_factory=list)
 
     @property
@@ -78,7 +81,9 @@ def grouper(texte_ou_ids, type_ids: str) -> dict[str, list[str]]:
 
 def verifier_ids(texte: str, existe: Callable[[str], bool], type_ids: str = "id_erreur",
                  dossier: Callable[[str], str] = lambda c: c) -> SaisieIds:
-    saisie = SaisieIds(codes_sans_id=[] if type_ids == "id_imm" else codes_sans_id(texte or ""))
+    par_imm = type_ids == "id_imm"
+    saisie = SaisieIds(codes_sans_id=[] if par_imm else codes_sans_id(texte or ""),
+                       non_reconnus=ids_imm_non_reconnus(texte or "") if par_imm else [])
     groupes = grouper(texte or "", type_ids)
     verification = verifier_communes(list(groupes), existe, dossier)
     saisie.trouvees = verification.trouvees
