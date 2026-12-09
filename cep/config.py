@@ -4,6 +4,7 @@
     racine          → dossier racine (source locale)
     lien_sharepoint → lien SharePoint du dossier racine (défaut : celui de bp_app)
     la_poste        → communes La Poste : arborescence ``<racine>/DepLAPOSTE/Dep<XX>/…``
+    controle_seul   → contrôle des colonnes CDP / Auditeur seulement (aucun PPT lu)
     communes        → dernière sélection de communes
     ids_cibles      → ID saisis pour un audit restreint (vide : communes entières)
     type_ids        → nature de ces ID : « id_erreur » ou « id_imm »
@@ -33,6 +34,7 @@ class Parametres:
     racine: str = ""
     lien_sharepoint: str = SP_BASE
     la_poste: bool = False
+    controle_seul: bool = False
     communes: list[str] = field(default_factory=list)
     ids_cibles: list[str] = field(default_factory=list)
     type_ids: str = "id_erreur"
@@ -47,6 +49,7 @@ class Parametres:
             "racine": self.racine,
             "lien_sharepoint": self.lien_sharepoint,
             "la_poste": self.la_poste,
+            "controle_seul": self.controle_seul,
             "communes": list(self.communes),
             "ids_cibles": list(self.ids_cibles),
             "type_ids": self.type_ids,
@@ -65,6 +68,7 @@ class Parametres:
             racine=str(data.get("racine") or ""),
             lien_sharepoint=str(data.get("lien_sharepoint") or defaut.lien_sharepoint).strip(),
             la_poste=bool(data.get("la_poste", False)),
+            controle_seul=bool(data.get("controle_seul", False)),
             communes=_liste(data.get("communes")),
             ids_cibles=_liste(data.get("ids_cibles")),
             type_ids="id_imm" if data.get("type_ids") == "id_imm" else "id_erreur",

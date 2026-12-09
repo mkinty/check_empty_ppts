@@ -13,6 +13,13 @@ Une **ligne ciblée** est une ligne du fichier audit dont CDP et Auditeur valent
 Plusieurs ID imm partagent souvent le même ID erreur, donc le même PPT : il
 n'est lu qu'une fois, son résultat vaut pour toutes ses lignes.
 
+**Contrôle CDP / Auditeur seul** (``RapportAudit.controle_seul``) : aucun PPT n'est
+lu. Toutes les lignes du fichier audit portant un identifiant sont reprises, avec
+un **état de traitement** :
+
+    « IA BABAYAGA »  CDP et Auditeur valent « IA BABAYAGA » (casse comprise)
+    « NON IA »       sinon
+
 Ces objets ne dépendent d'aucune bibliothèque externe ni de l'interface.
 """
 
@@ -27,6 +34,9 @@ from .source import SourceAudit
 
 # Ce que l'utilisateur peut saisir pour restreindre l'audit.
 PAR_ID_ERREUR, PAR_ID_IMM = "id_erreur", "id_imm"
+
+# État de traitement d'une ligne en mode « contrôle CDP / Auditeur seul ».
+NON_IA = "NON IA"
 
 
 class StatutAudit(Enum):
@@ -74,6 +84,8 @@ class LigneCible:
     ppt: str = ""                 # chemin local, ou adresse SharePoint du PPT (vide si introuvable)
     lien: str = ""                # ce qu'on ouvre au clic : fichier local ou lien « :p:/r … ?web=1 »
     valeurs: list[str] = field(default_factory=list)   # toutes les cellules de la ligne (export)
+    etat_traitement: str = ""     # contrôle seul : « IA BABAYAGA » ou « NON IA » (vide sinon)
+    ia: bool = False              # contrôle seul : CDP et Auditeur valent la valeur cible
 
     @property
     def vierge(self) -> bool:
@@ -96,6 +108,7 @@ class AuditCommune:
     ids_demandes: list[str] = field(default_factory=list)
     ids_introuvables: list[str] = field(default_factory=list)
     reseau: bool = False          # non auditée : serveur injoignable (à relancer)
+    controle_seul: bool = False   # CDP / Auditeur contrôlés, PPT non lus
 
     @property
     def lisible(self) -> bool:
@@ -134,6 +147,27 @@ class AuditCommune:
     def ids_imm_vierges(self) -> list[str]:
         return list(dict.fromkeys(l.id_imm for l in self.lignes if l.vierge and l.id_imm))
 
+    # ── Contrôle CDP / Auditeur seul ──────────────────────────────
+    @property
+    def nb_ia(self) -> int:
+        return sum(1 for l in self.lignes if l.ia)
+
+    @property
+    def nb_non_ia(self) -> int:
+        return self.nb_lignes - self.nb_ia
+
+    @property
+    def ids_imm_ia(self) -> list[str]:
+        return list(dict.fromkeys(l.id_imm for l in self.lignes if l.ia and l.id_imm))
+
+    # ── Lignes à exporter / copier (selon le mode) ─────────────────
+    def a_exporter(self, l: LigneCible) -> bool:
+        return l.ia if self.controle_seul else l.vierge
+
+    @property
+    def ids_a_copier(self) -> list[str]:
+        return self.ids_imm_ia if self.controle_seul else self.ids_imm_vierges
+
 
 @dataclass
 class RapportAudit:
@@ -145,6 +179,7 @@ class RapportAudit:
     colonnes: ColonnesCible = field(default_factory=ColonnesCible)
     par_ids: bool = False
     type_ids: str = PAR_ID_ERREUR
+    controle_seul: bool = False   # CDP / Auditeur contrôlés seulement, PPT non lus
 
     # ── Communes ──────────────────────────────────────────────────
     @property
@@ -211,6 +246,28 @@ class RapportAudit:
     @property
     def ids_imm_vierges(self) -> list[str]:
         return list(dict.fromkeys(i for c in self.lues for i in c.ids_imm_vierges))
+
+    # ── Contrôle CDP / Auditeur seul ──────────────────────────────
+    @property
+    def nb_ia(self) -> int:
+        return sum(c.nb_ia for c in self.lues)
+
+    @property
+    def nb_non_ia(self) -> int:
+        return sum(c.nb_non_ia for c in self.lues)
+
+    @property
+    def communes_avec_ia(self) -> list[AuditCommune]:
+        return [c for c in self.lues if c.nb_ia]
+
+    @property
+    def ids_imm_ia(self) -> list[str]:
+        return list(dict.fromkeys(i for c in self.lues for i in c.ids_imm_ia))
+
+    @property
+    def nb_a_exporter(self) -> int:
+        """Lignes de l'export principal : état « IA BABAYAGA » (contrôle seul), sinon PPT vierges."""
+        return self.nb_ia if self.controle_seul else self.nb_vierges
 
     @property
     def taux_vierges(self) -> float | None:

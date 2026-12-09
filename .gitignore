@@ -15,3 +15,6 @@ config_check_ppts.json
 .pytest_cache/
 ppts_vierges_*.xlsx
 ppts_vierges_*.csv
+
+# Journal des erreurs imprévues
+erreurs_check_ppts.log*

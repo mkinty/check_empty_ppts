@@ -24,7 +24,7 @@ from datetime import date, datetime, time, timedelta
 import re
 import warnings
 
-from ..models.audit import LigneCible
+from ..models.audit import NON_IA, LigneCible
 from ..models.colonnes import ColonnesCible
 from .lecture_rapide import LectureImpossible, _cellules, _lettre_colonne
 
@@ -71,6 +71,28 @@ class LectureExcel:
                        valeurs=self.valeurs.get(l.ligne, []))
             for l in self.lignes if colonnes.est_ciblee(l.cdp, l.auditeur)
         ]
+
+    def controlees(self, colonnes: ColonnesCible) -> list[LigneCible]:
+        """Contrôle CDP / Auditeur seul : **toutes** les lignes portant un identifiant, avec leur
+        état de traitement (« IA BABAYAGA » si CDP et Auditeur valent la valeur cible, casse
+        comprise ; « NON IA » sinon)."""
+        resultat = []
+        for l in self.lignes:
+            ia = colonnes.est_ciblee(l.cdp, l.auditeur)
+            resultat.append(LigneCible(
+                ligne=l.ligne, id_imm=l.id_imm, id_erreur=l.id_erreur, cdp=l.cdp, auditeur=l.auditeur,
+                analyse_log=l.analyse_log, valeurs=self.valeurs.get(l.ligne, []),
+                etat_traitement=colonnes.valeur_cible.strip() if ia else NON_IA, ia=ia,
+                detail="" if ia else _raison_non_ia(l, colonnes)))
+        return resultat
+
+
+def _raison_non_ia(l: LigneLue, colonnes: ColonnesCible) -> str:
+    cible = colonnes.valeur_cible.strip()
+    ecarts = [f"{nom} « {valeur.strip()} »" if valeur.strip() else f"{nom} vide"
+              for nom, valeur in ((colonnes.cdp, l.cdp or ""), (colonnes.auditeur, l.auditeur or ""))
+              if valeur.strip() != cible]
+    return " · ".join(ecarts)
 
 
 def lire_fichier(chemin: str, colonnes: ColonnesCible) -> LectureExcel:

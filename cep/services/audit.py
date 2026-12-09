@@ -8,6 +8,10 @@ Pour chaque commune :
     4. chaque ``cas_analyse_<ID erreur>.pptx`` concerné est lu **une seule fois**,
        même si plusieurs ID imm partagent cet ID erreur.
 
+**Contrôle CDP / Auditeur seul** (``controle_seul``) : seules les étapes 1 et 2
+sont faites, sur **toutes** les lignes portant un identifiant, qui reçoivent un
+état de traitement (« IA BABAYAGA » / « NON IA ») ; aucun PPT n'est listé ni lu.
+
 Les communes sont lues en parallèle (``paralleles``), et les PPT dans un second
 groupe de threads (``paralleles_ppt``) : sur SharePoint, l'attente réseau domine.
 ``doit_arreter`` interrompt proprement entre deux communes / deux PPT. Les rappels
@@ -125,10 +129,11 @@ def auditer_communes(
     ids: dict[str, list[str]] | None = None,
     type_ids: str = "id_erreur",
     garde: GardeReseau | None = None,
+    controle_seul: bool = False,
 ) -> RapportAudit:
     debut = time.perf_counter()
     rapport = RapportAudit(source=source, la_poste=la_poste, colonnes=colonnes,
-                           par_ids=ids is not None, type_ids=type_ids)
+                           par_ids=ids is not None, type_ids=type_ids, controle_seul=controle_seul)
     total = len(communes)
     if garde is None:
         garde = GardeReseau(getattr(acces, "sonder", lambda: True), doit_arreter)
@@ -139,14 +144,15 @@ def auditer_communes(
         for code in communes:
             voulus = None if ids is None else ids.get(code, [])
             taches[pool.submit(_auditer_si_pas_arrete, code, acces, colonnes, pool_ppt, voulus, type_ids,
-                               doit_arreter, garde)] = code
+                               doit_arreter, garde, controle_seul)] = code
         fait = 0
         for tache in as_completed(taches):
             code = taches[tache]
             try:
                 resultat = tache.result()
             except Exception as exc:  # noqa: BLE001 — filet : une commune ne fait pas échouer l'audit
-                resultat = AuditCommune(code, code[:2], StatutAudit.ERREUR, message=f"erreur inattendue : {exc}")
+                resultat = AuditCommune(code, code[:2], StatutAudit.ERREUR, message=f"erreur inattendue : {exc}",
+                                        controle_seul=controle_seul)
             fait += 1
             if resultat is not None:
                 resultats[code] = resultat
@@ -159,7 +165,8 @@ def auditer_communes(
     return rapport
 
 
-def _auditer_si_pas_arrete(code, acces, colonnes, pool_ppt, voulus, type_ids, doit_arreter, garde):
+def _auditer_si_pas_arrete(code, acces, colonnes, pool_ppt, voulus, type_ids, doit_arreter, garde,
+                           controle_seul=False):
     """Audite une commune ; pendant une coupure réseau, attend son retour puis recommence."""
     while True:
         if doit_arreter():
@@ -167,8 +174,11 @@ def _auditer_si_pas_arrete(code, acces, colonnes, pool_ppt, voulus, type_ids, do
         if not garde.disponible():
             if doit_arreter():
                 return None
-            return _non_auditee(code, voulus, "coupure réseau trop longue, audit abandonné")
-        resultat = auditer_commune(code, acces, colonnes, pool_ppt, voulus, type_ids, doit_arreter)
+            c = _non_auditee(code, voulus, "coupure réseau trop longue, audit abandonné")
+            c.controle_seul = controle_seul
+            return c
+        resultat = auditer_commune(code, acces, colonnes, pool_ppt, voulus, type_ids, doit_arreter,
+                                   controle_seul)
         if not resultat.reseau:
             return resultat
         garde.signaler_coupure()                # puis nouvel essai une fois le réseau revenu
@@ -187,9 +197,10 @@ def auditer_commune(
     voulus: list[str] | None = None,
     type_ids: str = "id_erreur",
     doit_arreter: Callable[[], bool] = lambda: False,
+    controle_seul: bool = False,
 ) -> AuditCommune:
     debut = time.perf_counter()
-    c = AuditCommune(code, code[:2], ids_demandes=list(voulus or []))
+    c = AuditCommune(code, code[:2], ids_demandes=list(voulus or []), controle_seul=controle_seul)
     try:
         _lire_commune(c, acces, colonnes, pool_ppt, voulus, type_ids, doit_arreter)
     except rest.TelechargementInterdit as exc:
@@ -198,6 +209,7 @@ def auditer_commune(
         c.statut, c.message = StatutAudit.ERREUR, f"session SharePoint expirée : reconnectez-vous ({exc})"
     except rest.ReseauIndisponible as exc:
         c = _non_auditee(code, voulus, str(exc))
+        c.controle_seul = controle_seul
     c.duree = time.perf_counter() - debut
     return c
 
@@ -227,12 +239,12 @@ def _lire_commune(c, acces, colonnes, pool_ppt, voulus, type_ids, doit_arreter) 
         return
     c.nb_lignes_lues = lecture.nb_lignes_lues
     c.entetes = lecture.entetes
-    lignes = lecture.ciblees(colonnes)
+    lignes = lecture.controlees(colonnes) if c.controle_seul else lecture.ciblees(colonnes)
 
     if voulus is not None:                         # audit limité à des ID saisis
         lignes = _restreindre(c, lecture, lignes, voulus, type_ids, colonnes)
     c.lignes = lignes
-    if not lignes:
+    if not lignes or c.controle_seul:              # contrôle CDP / Auditeur seul : aucun PPT lu
         return
 
     liste = acces.ppts(c.commune)

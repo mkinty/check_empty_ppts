@@ -20,9 +20,10 @@ import os
 import queue
 import threading
 import tkinter as tk
+import traceback
 from tkinter import filedialog, messagebox, ttk
 
-from .. import chemins
+from .. import chemins, erreurs
 from ..config import Parametres, charger, enregistrer
 from ..constantes import DEP_LAPOSTE
 from ..models.audit import PAR_ID_ERREUR, PAR_ID_IMM, AuditCommune, RapportAudit
@@ -65,6 +66,7 @@ class Application(tk.Tk):
         self.var_source = tk.StringVar(value=self.params.source)
         self.var_lien = tk.StringVar(value=self.params.lien_sharepoint)
         self.var_la_poste = tk.BooleanVar(value=self.params.la_poste)
+        self.var_controle = tk.BooleanVar(value=self.params.controle_seul)
         self._source_sp: SourceAudit | None = None
         self.ids_cibles: dict[str, list[str]] = {}
         self.type_cibles = self.params.type_ids
@@ -72,6 +74,8 @@ class Application(tk.Tk):
         self._construire()
         self._restaurer_selection()
         self._maj_etat()
+        erreurs.installer(lambda resume: self.journaliser(
+            f"❌ Erreur imprévue (détails dans {chemins.JOURNAL_ERREURS}) : {resume}", Couleurs.ERREUR))
         self.after(PERIODE_FILE, self._vider_file)
         if self.var_source.get() == "sharepoint" and self.var_lien.get().strip():
             self.after(300, lambda: self._connecter_sharepoint(silencieux=True))
@@ -206,6 +210,11 @@ class Application(tk.Tk):
         self.btn_export_csv = bouton(ligne, "📑 CSV (PPT vierges)", lambda: self._exporter("csv"))
         self.btn_export_csv.pack(side="left", padx=6)
         bouton(ligne, "⚙️ Règle et colonnes", self._configurer_colonnes, "discret").pack(side="right")
+        self.case_controle = case(
+            c, "  🔎 Contrôler seulement les colonnes « CDP » et « Auditeur » (aucun PPT lu) — "
+               "état de traitement « IA BABAYAGA » ou « NON IA »",
+            self.var_controle, Couleurs.AMBRE, command=self._changer_controle)
+        self.case_controle.pack(fill="x", padx=12)
         self.lbl_regle = tk.Label(c, text="", bg=Couleurs.FOND_CARTE, fg=Couleurs.BLEU_CLAIR,
                                   font=Polices.JOURNAL, justify="left", anchor="w")
         self.lbl_regle.pack(fill="x", padx=12)
@@ -411,10 +420,14 @@ class Application(tk.Tk):
             try:
                 resultat = travail()
             except Exception as exc:  # noqa: BLE001
+                erreurs.consigner(exc, libelle or "traitement de fond")   # trace complète dans le journal
                 message = str(exc) or exc.__class__.__name__
                 self.planifier(lambda: (self._fin_traitement(), self.journaliser(f"❌ {message}", Couleurs.ERREUR)))
                 return
-            self.planifier(lambda: (self._fin_traitement(), fin(resultat)))
+            def terminer() -> None:
+                self._fin_traitement()          # toujours libéré, même si ``fin`` échoue
+                fin(resultat)
+            self.planifier(terminer)
 
         threading.Thread(target=tache, daemon=True).start()
         return True
@@ -658,17 +671,20 @@ class Application(tk.Tk):
         if not fusionner:
             self._vider_journal_ui()
         source, params, la_poste = self._source(), self.params, self.var_la_poste.get()
+        controle = self.rapport.controle_seul if fusionner else self.var_controle.get()
         ids = self._ids_pour(communes)
-        self.journaliser(f"🚀 Audit de {len(communes)} commune(s)" + (" — 📮 La Poste" if la_poste else ""),
-                         Couleurs.INFO)
+        self.journaliser(("🔎 Contrôle CDP / Auditeur" if controle else "🚀 Audit")
+                         + f" de {len(communes)} commune(s)" + (" — 📮 La Poste" if la_poste else "")
+                         + (" — PPT non lus" if controle else ""), Couleurs.INFO)
         if ids is not None:
             self.journaliser(f"🎯 Limité à {sum(len(v) for v in ids.values())} {self._nom_ids()} saisi(s)",
                              Couleurs.INFO)
         self.journaliser(f"🗂 Source : {source.libelle} — {source.affichage}", Couleurs.TEXTE_SECONDAIRE)
-        self.journaliser(f"🔎 Lignes ciblées : {params.colonnes.libelle_regle()}", Couleurs.TEXTE_SECONDAIRE)
+        self.journaliser(self._texte_regle(controle), Couleurs.TEXTE_SECONDAIRE)
         self.journaliser(SEPARATEUR, Couleurs.SEPARATEUR)
         threading.Thread(target=self._executer_audit, args=(communes, source, params, la_poste, ids,
-                                                             self.type_cibles, fusionner), daemon=True).start()
+                                                             self.type_cibles, fusionner, controle),
+                         daemon=True).start()
 
     def _etat_reseau(self, etat: str) -> None:
         messages = {
@@ -683,7 +699,7 @@ class Application(tk.Tk):
             self.journaliser(*messages[etat])
 
     def _executer_audit(self, communes, source: SourceAudit, params: Parametres, la_poste: bool, ids,
-                        type_ids: str, fusionner: bool = False) -> None:
+                        type_ids: str, fusionner: bool = False, controle: bool = False) -> None:
         try:
             with acces_pour(source, la_poste, params.colonnes.dossier_ppt) as acces:
                 garde = GardeReseau(getattr(acces, "sonder", lambda: True), self._arret.is_set,
@@ -694,7 +710,7 @@ class Application(tk.Tk):
                     on_resultat=lambda r: self.journaliser(*_ligne_audit(r)),
                     doit_arreter=self._arret.is_set,
                     paralleles=params.paralleles, paralleles_ppt=params.paralleles_ppt,
-                    ids=ids, type_ids=type_ids, garde=garde,
+                    ids=ids, type_ids=type_ids, garde=garde, controle_seul=controle,
                 )
         except Exception as exc:  # noqa: BLE001 — filet de sécurité
             message = str(exc) or exc.__class__.__name__
@@ -723,7 +739,7 @@ class Application(tk.Tk):
                              "(stratégie de l'organisation)", Couleurs.ERREUR)
             messagebox.showwarning("Accès SharePoint limité par votre organisation",
                                    sharepoint_rest.TelechargementInterdit.EXPLICATION, parent=self)
-        if self.fenetre_rapport is not None and self.fenetre_rapport.winfo_exists():
+        if self._fenetre_rapport_ouverte():
             self.fenetre_rapport.rafraichir(rapport)
         a_relancer = rapport.non_auditees_reseau
         if a_relancer:
@@ -748,20 +764,40 @@ class Application(tk.Tk):
     def _afficher_rapport(self) -> None:
         if self.rapport is None:
             return
-        if self.fenetre_rapport is not None and self.fenetre_rapport.winfo_exists():
+        if self._fenetre_rapport_ouverte():
             self.fenetre_rapport.rafraichir(self.rapport)
             self.fenetre_rapport.lift()
             self.fenetre_rapport.focus_force()
             return
         self.fenetre_rapport = FenetreRapport(self, self.rapport, on_exporter=self._exporter)
 
+    def _fenetre_rapport_ouverte(self) -> bool:
+        """Fenêtre du rapport ouverte **et du même mode** que le rapport (sinon elle est refermée :
+        PPT et contrôle CDP / Auditeur n'ont ni les mêmes colonnes ni les mêmes indicateurs)."""
+        fenetre = self.fenetre_rapport
+        if fenetre is None or not fenetre.winfo_exists():
+            return False
+        if self.rapport is not None and fenetre.controle != self.rapport.controle_seul:
+            fenetre.destroy()
+            self.fenetre_rapport = None
+            return False
+        return True
+
+    def _quoi_exporte(self) -> str:
+        if self.rapport is not None and self.rapport.controle_seul:
+            return f"ligne(s) « {self.rapport.colonnes.valeur_cible} »"
+        return "ligne(s) à PPT vierge"
+
     def _exporter(self, format: str = "xlsx", chemin: str | None = None, ouvrir: bool | None = None) -> str | None:
-        """Exporte le rapport (``xlsx`` : 4 onglets ; ``csv`` : lignes à PPT vierge, toutes colonnes)."""
+        """Exporte le rapport (``xlsx`` : 4 onglets ; ``csv`` : lignes à PPT vierge — ou « IA BABAYAGA »
+        en contrôle CDP / Auditeur seul —, toutes colonnes)."""
         if self.rapport is None:
             return None
         parent = self.fenetre_rapport if (self.fenetre_rapport and self.fenetre_rapport.winfo_exists()) else self
-        if format == "csv" and not self.rapport.nb_vierges and chemin is None:
-            if not messagebox.askyesno("Export", "Aucun PPT vierge dans ce rapport : le CSV ne contiendra que "
+        if format == "csv" and not self.rapport.nb_a_exporter and chemin is None:
+            aucun = (f"Aucune ligne « {self.rapport.colonnes.valeur_cible} »" if self.rapport.controle_seul
+                     else "Aucun PPT vierge")
+            if not messagebox.askyesno("Export", f"{aucun} dans ce rapport : le CSV ne contiendra que "
                                        "les en-têtes. L'exporter quand même ?", parent=parent):
                 return None
         libelle, motif = FORMATS.get(format, FORMATS["xlsx"])
@@ -782,8 +818,8 @@ class Application(tk.Tk):
             return None
         self.params.dossier_export = os.path.dirname(chemin)
         self._sauver()
-        self.journaliser(f"💾 Export ({libelle}) : {chemin} — {p.nombre(self.rapport.nb_vierges)} ligne(s) à PPT "
-                         "vierge", Couleurs.INFO)
+        self.journaliser(f"💾 Export ({libelle}) : {chemin} — {p.nombre(self.rapport.nb_a_exporter)} "
+                         f"{self._quoi_exporte()}", Couleurs.INFO)
         if ouvrir is None:
             ouvrir = messagebox.askyesno("Export", f"Fichier enregistré :\n{chemin}\n\nL'ouvrir dans Excel ?",
                                          parent=parent)
@@ -801,8 +837,26 @@ class Application(tk.Tk):
         self._maj_arbo()
         self.journaliser("⚙️ Règle et colonnes mises à jour — relancez l'audit pour en tenir compte", Couleurs.INFO)
 
+    def _texte_regle(self, controle: bool) -> str:
+        col = self.params.colonnes
+        if controle:
+            return (f"🔎 « {col.valeur_cible} » si {col.cdp} et {col.auditeur} = « {col.valeur_cible} » "
+                    "(casse comprise), sinon « NON IA » — PPT non lus")
+        return f"🔎 Lignes ciblées : {col.libelle_regle()}"
+
     def _maj_regle(self) -> None:
-        self.lbl_regle.config(text=f"Lignes ciblées : {self.params.colonnes.libelle_regle()}")
+        self.lbl_regle.config(text=self._texte_regle(self.var_controle.get()))
+
+    def _changer_controle(self) -> None:
+        if self.occupe:
+            self.var_controle.set(self.params.controle_seul)
+            return
+        self.params.controle_seul = self.var_controle.get()
+        self._sauver()
+        self._maj_regle()
+        self.journaliser("🔎 Contrôle CDP / Auditeur seul : les PPT ne seront pas lus — relancez l'audit"
+                         if self.params.controle_seul else
+                         "🖼️ Audit des PPT réactivé — relancez l'audit", Couleurs.INFO)
 
     # ══ État de l'interface ═══════════════════════════════════════
     def _debut_traitement(self) -> None:
@@ -827,6 +881,7 @@ class Application(tk.Tk):
         for radio in self.choix_source.values():
             radio.config(state=etat(True))
         self.case_la_poste.config(state=etat(True))
+        self.case_controle.config(state=etat(True))
         nb_com, nb_com_sel = len(self.liste_com.codes), len(self.liste_com.curselection())
         self.lbl_com.config(text=f"{nb_com_sel}/{nb_com} sélectionnée(s)")
         for b in (self.btn_det_com, self.btn_saisie_com, self.btn_saisie_ids, self.btn_saisie_imm):
@@ -839,7 +894,10 @@ class Application(tk.Tk):
         a_rapport = self.rapport is not None
         for b in (self.btn_rapport, self.btn_export_xlsx, self.btn_export_csv):
             b.config(state=etat(a_rapport))
-        if a_rapport:
+        if a_rapport and self.rapport.controle_seul:
+            self.btn_export_csv.config(text=f"📑 CSV ({p.nombre(self.rapport.nb_ia)} "
+                                            f"{self.rapport.colonnes.valeur_cible})")
+        elif a_rapport:
             self.btn_export_csv.config(text=f"📑 CSV ({p.nombre(self.rapport.nb_vierges)} PPT vierges)")
 
     # ══ Persistance ═══════════════════════════════════════════════
@@ -859,20 +917,44 @@ class Application(tk.Tk):
         self.planifier(lambda: self._ecrire_journal(message, couleur))
 
     def _vider_file(self) -> None:
+        """Exécute les rappels des threads. Une erreur dans l'un d'eux est consignée et
+        n'arrête **jamais** la file (avant : la file s'arrêtait, l'outil restait figé)."""
         try:
             for _ in range(500):
-                self._file.get_nowait()()
-        except queue.Empty:
+                try:
+                    rappel = self._file.get_nowait()
+                except queue.Empty:
+                    break
+                self._executer_rappel(rappel)
+        finally:
+            try:
+                self.after(PERIODE_FILE, self._vider_file)
+            except tk.TclError:                     # fenêtre détruite
+                pass
+
+    def _executer_rappel(self, rappel: Callable[[], None]) -> None:
+        try:
+            rappel()
+        except Exception as exc:  # noqa: BLE001
+            self.report_callback_exception(type(exc), exc, exc.__traceback__)
+
+    def report_callback_exception(self, type_, valeur, tb) -> None:
+        """Erreur dans un rappel Tk : consignée et affichée ; l'outil reste utilisable."""
+        resume = erreurs.consigner(valeur, "rappel de l'interface", "".join(traceback.format_exception(type_, valeur, tb)))
+        try:
+            self._ecrire_journal(f"❌ Erreur imprévue (détails dans {chemins.JOURNAL_ERREURS}) : {resume}",
+                                 Couleurs.ERREUR)
+        except Exception:  # noqa: BLE001
             pass
-        self.after(PERIODE_FILE, self._vider_file)
 
     def traiter_file(self) -> None:
         """Vide la file immédiatement (utilisé par les tests)."""
         while True:
             try:
-                self._file.get_nowait()()
+                rappel = self._file.get_nowait()
             except queue.Empty:
                 return
+            self._executer_rappel(rappel)
 
     def _ecrire_journal(self, message: str, couleur: str) -> None:
         tag = f"c{couleur.replace('#', '')}"
@@ -904,6 +986,12 @@ def _ligne_audit(c: AuditCommune) -> tuple[str, str]:
     e = p.etat(c)
     if not c.lisible:
         return f"{e.icone} {c.commune} — {c.message}", Couleurs.ERREUR
+    if c.controle_seul:
+        texte = (f"{e.icone} {c.commune} — {p.nombre(c.nb_lignes)} ligne(s) · {p.nombre(c.nb_ia)} IA BABAYAGA · "
+                 f"{p.nombre(c.nb_non_ia)} NON IA · {p.duree(c.duree)}")
+        for a in c.avertissements:
+            texte += f"\n   ⚠ {a}"
+        return texte, Couleurs.AVERTISSEMENT if c.avertissements else Couleurs.SUCCES
     texte = (f"{e.icone} {c.commune} — {p.nombre(c.nb_lignes)} ligne(s) ciblée(s) · "
              f"{p.nombre(c.nb_avec_image)} avec image · {p.nombre(c.nb_vierges)} vierge(s)"
              + (f" · {p.nombre(c.nb_manquants)} introuvable(s)/illisible(s)" if c.nb_manquants else "")

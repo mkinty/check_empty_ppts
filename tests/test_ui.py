@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+import threading
 import time
 import tkinter as tk
 
@@ -17,6 +19,9 @@ def app(tmp_path, racine, monkeypatch):
     enregistrer(Parametres(source="local", racine=str(racine)), fichier)
     monkeypatch.setattr("tkinter.messagebox.showinfo", lambda *a, **k: None)
     monkeypatch.setattr("tkinter.messagebox.showwarning", lambda *a, **k: None)
+    monkeypatch.setattr("cep.chemins.JOURNAL_ERREURS", str(tmp_path / "erreurs.log"))
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)          # restaurés après le test
+    monkeypatch.setattr(threading, "excepthook", threading.excepthook)
     try:
         application = Application(fichier_config=fichier)
     except tk.TclError as exc:  # pragma: no cover — pas d'affichage
@@ -129,4 +134,73 @@ def test_relance_des_communes_non_auditees(app):
     assert demandes == [1] and "non auditée(s) faute de réseau" in journal(app)
     assert [c.commune for c in app.rapport.communes] == ["04001", "2A004"]
     assert not app.rapport.non_auditees_reseau and app.rapport.commune("2A004").lisible
+    app.fenetre_rapport.destroy()
+
+
+def test_une_erreur_ne_fige_pas_l_outil(app, tmp_path):
+    """Avant : une exception dans un rappel arrêtait la file, l'outil restait figé
+    (bouton « occupé » à jamais). Désormais elle est consignée et l'outil continue."""
+    attendre(app)
+    vus = []
+
+    def boum():
+        raise RuntimeError("panne simulée")
+
+    app.planifier(boum)
+    app.planifier(lambda: vus.append("suivant"))
+    app.traiter_file()
+    assert vus == ["suivant"]
+    assert "panne simulée" in journal(app)
+    assert "panne simulée" in (tmp_path / "erreurs.log").read_text(encoding="utf-8")
+
+    # un « fin » de traitement qui échoue libère quand même l'outil
+    def fin_cassee(_):
+        raise ValueError("fin cassée")
+
+    assert app._en_fond("test", lambda: 1, fin_cassee)
+    attendre(app)
+    assert not app.occupe
+
+    # exception dans un thread de travail : consignée, signalée dans le journal
+    t = threading.Thread(target=boum, name="ouvrier")
+    t.start(); t.join()
+    app.traiter_file()
+    assert "ouvrier" in (tmp_path / "erreurs.log").read_text(encoding="utf-8")
+
+
+def test_case_controle_cdp_auditeur(app, tmp_path):
+    attendre(app)
+    app._detecter_communes()
+    attendre(app)
+    app.var_controle.set(True)
+    app._changer_controle()
+    assert app.params.controle_seul                                  # mémorisée
+    app._lancer_audit()
+    attendre(app)
+    app.update()
+    r = app.rapport
+    assert r.controle_seul and (r.nb_ia, r.nb_non_ia) == (6, 2)
+    assert "NON IA" in journal(app) and "6 IA BABAYAGA" in app.btn_export_csv.cget("text")
+    fenetre = app.fenetre_rapport
+    fenetre.withdraw()
+    assert fenetre.controle and fenetre.arbre.selection() == ("04001",)
+    assert fenetre.detail.heading("statut", "text") == "État de traitement"
+    fenetre.var_filtre_ppt.set("👤 NON IA")
+    fenetre._afficher_detail()
+    assert [fenetre.detail.item(i, "values")[0] for i in fenetre.detail.get_children()] == [
+        "ID-04001000004D", "ID-04001000005E"]
+    fenetre._copier_commune()
+    assert fenetre.clipboard_get().split("\n") == ["ID-04001000001A", "ID-04001000002B", "ID-04001000003C",
+                                                   "ID-04001000006F", "ID-04001000007G"]
+    csv = app._exporter("csv", chemin=str(tmp_path / "ia.csv"), ouvrir=False)
+    assert "ID-04001000004D" not in open(csv, encoding="utf-8-sig").read()
+
+    # Retour à l'audit des PPT : la fenêtre du rapport est recréée dans le bon mode.
+    app.var_controle.set(False)
+    app._changer_controle()
+    app._lancer_audit()
+    attendre(app)
+    app.update()
+    assert not app.rapport.controle_seul and app.rapport.nb_vierges == 1
+    assert not app.fenetre_rapport.controle
     app.fenetre_rapport.destroy()

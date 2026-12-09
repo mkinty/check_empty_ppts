@@ -220,3 +220,28 @@ def test_sans_session_la_fenetre_de_connexion_s_ouvre_vite(monkeypatch):
         sharepoint.connecter_navigateur(f"https://{HOTE}{RACINE_SRV}", interactif=False, fabrique=Nav,
                                         client_factory=fabrique)
     assert horloge[0] <= 3.0
+
+
+def test_requete_navigateur_redirigee_vers_identification_sans_attendre(monkeypatch):
+    """L'onglet SharePoint part vers login.microsoftonline.com pendant l'essai « par le
+    navigateur » : avant, 20 s d'attente inutile ; désormais statut 0 (identification) aussitôt."""
+    import json as _json
+    import time
+    from cep.services import navigateur as navmod
+
+    class WsPasPrete:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def appel(self, *a, **k):
+            return {"result": {"value": _json.dumps({"pas_prete": True})}}
+
+    monkeypatch.setattr(navmod, "_WebSocket", WsPasPrete)
+    nav = object.__new__(navmod.NavigateurPilote)
+    pages = iter([{"webSocketDebuggerUrl": "ws://x"}, None])     # puis l'onglet a quitté SharePoint
+    monkeypatch.setattr(nav, "ouvert", lambda: True, raising=False)
+    monkeypatch.setattr(nav, "page_sur", lambda hote: next(pages), raising=False)
+    debut = time.monotonic()
+    statut, corps, _ = nav.requete("x.sharepoint.com", "GET", "https://x.sharepoint.com/_api/web")
+    assert statut == 0 and corps == b""
+    assert time.monotonic() - debut < 1

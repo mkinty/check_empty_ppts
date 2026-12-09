@@ -20,9 +20,11 @@ FORMATS = {
 
 
 def nom_fichier_defaut(rapport: RapportAudit, extension: str = "xlsx") -> str:
-    """Ex. ``ppts_vierges_20261201_1432.xlsx`` (``_laposte`` pour La Poste)."""
+    """Ex. ``ppts_vierges_20261201_1432.xlsx`` (``_laposte`` pour La Poste ; ``controle_ia_…``
+    en contrôle CDP / Auditeur seul)."""
     poste = "_laposte" if rapport.la_poste else ""
-    return f"ppts_vierges{poste}_{rapport.date:%Y%m%d_%H%M}.{extension}"
+    base = "controle_ia" if rapport.controle_seul else "ppts_vierges"
+    return f"{base}{poste}_{rapport.date:%Y%m%d_%H%M}.{extension}"
 
 
 def exporter(rapport: RapportAudit, chemin: str, format: str = "xlsx", categorie: str = VIERGES) -> str:

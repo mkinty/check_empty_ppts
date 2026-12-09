@@ -152,6 +152,13 @@ def oublier_connexion() -> None:
     shutil.rmtree(dossier_profil(), ignore_errors=True)
 
 
+COOKIES_SESSION = ("FedAuth", "rtFa", "SPOIDCRL")   # cookies d'une session SharePoint ouverte
+DELAI_ESSAI_S = 15     # délai réseau d'un essai pendant la connexion
+# Vérification silencieuse : la page reste sur l'identification (autre site que SharePoint,
+# adresse inchangée) depuis ce délai → une saisie est nécessaire : inutile d'attendre la fin.
+IDENTIFICATION_REQUISE_S = 2.5
+
+
 def connecter_navigateur(
     texte: str,
     on_etape: Callable[[str], None] | None = None,
@@ -165,11 +172,22 @@ def connecter_navigateur(
 
     1. Sans fenêtre : le profil dédié a peut-être encore une session valide.
     2. Sinon (``interactif``) : une fenêtre du navigateur s'ouvre sur le dossier ;
-       dès que la session ouvre le dossier par l'API, l'outil est connecté.
+       l'utilisateur s'identifie (ou l'est automatiquement) ; dès que la session ouvre
+       le dossier par l'API, l'outil est connecté.
+
+    La session est essayée de deux façons : **directement** (cookies du navigateur,
+    réseau de l'outil), puis, si SharePoint n'est pas joignable ainsi (proxy PAC,
+    inspection SSL, session liée au réseau du navigateur…), **par le navigateur**
+    lui-même (``NavigateurPilote.requete``). Dans ce second cas le navigateur reste
+    ouvert (réduit) tant que l'outil s'en sert. Les échecs sont dits au fil de l'eau :
+    plus d'attente silencieuse.
 
     Raises:
-        LienInvalide, NavigateurIndisponible, NavigateurFerme, AccesImpossible,
-        rest.AuthentificationRequise (non interactif, aucune session valide).
+        LienInvalide: lien inexploitable.
+        NavigateurIndisponible: ni Edge ni Chrome.
+        NavigateurFerme: fenêtre fermée avant la fin de la connexion.
+        AccesImpossible: délai dépassé, dossier introuvable, ou session sans droits.
+        rest.AuthentificationRequise: non interactif et aucune session valide.
     """
     lien = analyser_lien(texte)
     dits: set[str] = set()
@@ -178,6 +196,7 @@ def connecter_navigateur(
         if on_etape is not None:
             on_etape(message)
 
+    # « Reconnecter » : la session en cours est-elle encore valide ? Alors rien à relancer.
     with _VERROU_CLIENTS:
         deja = _CLIENTS.get(lien.hote)
     if deja is not None:
@@ -191,10 +210,12 @@ def connecter_navigateur(
                                   "— vérifiez le lien (il doit ouvrir le dossier racine dans le navigateur)") from exc
         except Exception:  # noqa: BLE001 — session expirée, navigateur relais fermé, réseau…
             dire("session précédente expirée (ou navigateur fermé) : nouvelle connexion")
+    # Le profil du navigateur ne peut être ouvert qu'une fois : le navigateur gardé ouvert
+    # (accès par le navigateur) est fermé avant d'en relancer un.
     with _VERROU_CLIENTS:
         _CLIENTS.pop(lien.hote, None)
     fermer_navigateurs()
-    echecs_page = [0]
+    echecs_page = [0]       # essais directs refusés alors que la page SharePoint est affichée
 
     def dire_une_fois(message: str) -> None:
         if message not in dits:
@@ -212,10 +233,18 @@ def connecter_navigateur(
         return client
 
     def essayer(nav: NavigateurPilote) -> tuple[rest.ClientSharePoint | None, bool]:
+        """``(client, par le navigateur ?)`` ; ``(None, False)`` : pas encore connecté."""
         erreur = None
+        cookies = cookies_pour(nav.cookies(), lien.hote)
+        page_sur = getattr(nav, "page_sur", None)
+        if (not any(c in cookies for c in COOKIES_SESSION)
+                and (page_sur is None or page_sur(lien.hote) is None)):
+            # Ni session ni page SharePoint (identification en cours) : aucun appel à l'API,
+            # qui échouerait forcément (comme dispatch_data_by_id).
+            return None, False
         try:
-            client = client_factory(lien.hote, cookies_pour(nav.cookies(), lien.hote))
-            client.delai_s = min(client.delai_s, 20)
+            client = client_factory(lien.hote, cookies)
+            client.delai_s = min(client.delai_s, DELAI_ESSAI_S)   # pas d'attente d'une minute par essai
             client = verifier(client)
             client.delai_s = 60
             return client, False
@@ -223,15 +252,15 @@ def connecter_navigateur(
             raise
         except rest.AuthentificationRequise as exc:
             erreur = exc
-        except (OSError, RuntimeError) as exc:
+        except (OSError, RuntimeError) as exc:              # proxy, SSL, réseau…
             erreur = exc
-        page_sur = getattr(nav, "page_sur", None)
+        # La page SharePoint s'affiche dans le navigateur : l'utilisateur y est connecté.
         if page_sur is None or page_sur(lien.hote) is None:
             if isinstance(erreur, OSError) and not isinstance(erreur, rest.AuthentificationRequise):
                 dire_une_fois(f"⚠ SharePoint injoignable directement par l'outil : {_texte_erreur(erreur)}")
             return None, False
         echecs_page[0] += 1
-        if echecs_page[0] < 2:
+        if echecs_page[0] < 2:          # la session vient peut-être juste d'être établie : on réessaie
             return None, False
         dire_une_fois("🌐 SharePoint est ouvert dans le navigateur, mais l'outil ne l'atteint pas directement "
                       f"({_texte_erreur(erreur)}) — essai en passant par le navigateur…")
@@ -243,30 +272,29 @@ def connecter_navigateur(
         except (AccesImpossible, NavigateurFerme):
             raise
         except rest.AuthentificationRequise:
-            return None, False
+            return None, False                               # identification pas finie
         except (OSError, RuntimeError) as exc:
             dire_une_fois(f"⚠ même par le navigateur, SharePoint ne répond pas : {_texte_erreur(exc)}")
             return None, False
 
-    def attendre(nav: NavigateurPilote, limite_s: float, pas_s: float, sur_identification_s: float | None = None):
-        """Sonde la session jusqu'à ``limite_s``. ``sur_identification_s`` (phase sans fenêtre) :
-        abandon anticipé si la page reste sur l'écran de connexion Microsoft — aucune session
-        ne reviendra seule, inutile d'attendre la fin du délai avant d'ouvrir la fenêtre."""
+    def attendre(nav: NavigateurPilote, limite_s: float, pas_s: float, silencieux: bool = False):
         fin = time.monotonic() + limite_s
-        depuis_identification = None
+        bloquee = ("", 0.0)               # (adresse de la page d'identification, depuis quand)
         while time.monotonic() < fin:
             if not nav.ouvert():
                 raise NavigateurFerme("fenêtre du navigateur fermée avant la fin de la connexion")
             client, par_navigateur = essayer(nav)
             if client is not None:
                 return client, par_navigateur
-            if sur_identification_s is not None:
-                if _page_identification(getattr(nav, "url_courante", lambda: "")()):
-                    depuis_identification = depuis_identification or time.monotonic()
-                    if time.monotonic() - depuis_identification >= sur_identification_s:
-                        return None, False
-                else:
-                    depuis_identification = None
+            if silencieux:
+                adresse = getattr(nav, "url_courante", lambda: "")() or ""
+                hote = (urlsplit(adresse).hostname or "").lower()
+                if not hote or hote == lien.hote:
+                    bloquee = ("", 0.0)
+                elif adresse != bloquee[0]:
+                    bloquee = (adresse, time.monotonic())
+                elif time.monotonic() - bloquee[1] >= IDENTIFICATION_REQUISE_S:
+                    return None, False        # page d'identification qui attend une saisie
             time.sleep(pas_s)
         return None, False
 
@@ -278,13 +306,18 @@ def connecter_navigateur(
     def finir(nav: NavigateurPilote, client, par_navigateur: bool) -> None:
         if par_navigateur:
             garder_navigateur(lien.hote, nav)
+        elif client is not None:
+            # Connecté en direct : le navigateur ne sert plus ; sa fermeture (quelques secondes,
+            # le temps d'enregistrer la session) se fait en arrière-plan. Le prochain lancement
+            # attend au besoin qu'il ait libéré le profil.
+            threading.Thread(target=nav.__exit__, args=(None, None, None), daemon=True).start()
         else:
-            nav.__exit__(None, None, None)
+            nav.__exit__(None, None, None)         # le profil doit être libre pour la fenêtre visible
 
     dire("vérification d'une session SharePoint existante…")
     nav = ouvrir(False)
     try:
-        client, par_navigateur = attendre(nav, delai_silencieux_s, 0.5, sur_identification_s=2.0)
+        client, par_navigateur = attendre(nav, delai_silencieux_s, 0.5, silencieux=True)
     except BaseException:
         nav.__exit__(None, None, None)
         raise
@@ -317,16 +350,6 @@ def connecter_navigateur(
 
 
 _NAVIGATEURS: dict[str, NavigateurPilote] = {}
-
-
-# Écrans d'identification Microsoft : la page y reste tant que l'utilisateur ne s'est pas identifié.
-_HOTES_IDENTIFICATION = ("login.microsoftonline.com", "login.live.com", "login.windows.net",
-                         "login.microsoft.com", "account.activedirectory.windowsazure.com")
-
-
-def _page_identification(url: str) -> bool:
-    hote = (urlsplit(url).hostname or "").lower()
-    return any(hote == h or hote.endswith("." + h) for h in _HOTES_IDENTIFICATION)
 
 
 def garder_navigateur(hote: str, nav: NavigateurPilote) -> None:

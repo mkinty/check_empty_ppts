@@ -83,8 +83,35 @@ image : un PPT n'est jamais déclaré vierge sans avoir été examiné.
    rapport s'ouvre. `⚙️ Règle et colonnes` règle les libellés des colonnes, la valeur
    attendue, l'onglet, la ligne d'en-tête et le sous-dossier des PPT (`analyse`).
 
-La configuration (source, lien, La Poste, communes, réglages) est conservée d'un lancement
-à l'autre dans `config_check_ppts.json`.
+   - Case **🔎 Contrôler seulement les colonnes « CDP » et « Auditeur »** : aucun PPT
+     n'est listé ni lu, seul le fichier audit de chaque commune est ouvert (bien plus
+     rapide). Voir [Contrôle CDP / Auditeur seul](#contrôle-cdp--auditeur-seul).
+
+La configuration (source, lien, La Poste, case de contrôle, communes, réglages) est
+conservée d'un lancement à l'autre dans `config_check_ppts.json`.
+
+## Contrôle CDP / Auditeur seul
+
+Case cochée, **toutes** les lignes du fichier audit qui portent un ID imm ou un ID erreur
+sont reprises, chacune avec un **état de traitement** :
+
+| État de traitement | Condition (casse comprise, espaces de bord ignorés) |
+|---|---|
+| `IA BABAYAGA` | « CDP » = `IA BABAYAGA` **et** « Auditeur » = `IA BABAYAGA` |
+| `NON IA` | tous les autres cas ; le Détail donne la valeur en cause (ex. `Auditeur « IA Babayaga »`) |
+
+La valeur attendue est celle de `⚙️ Règle et colonnes`. Les saisies d'ID (`🎯 ID erreur…`,
+`🆔 ID imm…`) limitent aussi ce contrôle.
+
+- **Rapport** : tuiles *IA BABAYAGA* / *NON IA*, colonnes du même nom par commune,
+  colonne « État de traitement » et filtre *IA BABAYAGA* / *NON IA* sur les lignes. La
+  copie porte sur les ID imm « IA BABAYAGA ». Il n'y a pas de PPT à ouvrir.
+- **Exports** (`controle_ia_<date>.xlsx` / `.csv`) : le CSV et l'onglet **IA BABAYAGA**
+  contiennent les lignes « IA BABAYAGA » avec **toutes les colonnes du fichier audit**.
+  Le classeur ajoute **Synthèse**, **Toutes les lignes** (IA BABAYAGA et NON IA) et
+  **Communes**. Une ligne exportée commence par `Dép. · Commune · ID imm · ID erreur ·
+  Ligne · Analyse nombre de Logement · CDP · Auditeur · État de traitement · Fichier
+  audit`.
 
 ## Rapport
 
@@ -140,6 +167,11 @@ communes restantes sont marquées « non auditées », et l'outil propose de les
 en fin d'audit ; leurs résultats sont alors ajoutés au rapport existant. La liste des
 communes et des fichiers n'est lue qu'une fois par audit.
 
+**Erreurs imprévues.** Une erreur inattendue ne fige plus l'outil : elle est affichée
+dans le journal (« ❌ Erreur imprévue… ») et sa trace complète est ajoutée à
+`erreurs_check_ppts.log`, à côté de `config_check_ppts.json`. C'est ce fichier qu'il faut
+transmettre en cas de souci.
+
 L'outil ne fait que **lire** : il n'écrit jamais sur SharePoint. L'accès conditionnel de
 l'organisation (« téléchargement interdit depuis cet appareil ») est signalé une seule
 fois, avec la marche à suivre.
@@ -163,6 +195,7 @@ check_empty_ppts/
 ├── cep/
 │   ├── constantes.py            #   SP_BASE, Dep<XX>, DepLAPOSTE, analyse/, nommage des PPT, IA BABAYAGA
 │   ├── chemins.py, config.py    #   config_check_ppts.json
+│   ├── erreurs.py               #   journal des erreurs imprévues (erreurs_check_ppts.log)
 │   ├── models/                  #   ColonnesCible (règle de ciblage) · SourceAudit · LigneCible,
 │   │                            #   AnalysePpt, AuditCommune, RapportAudit, StatutPpt
 │   ├── services/                #   logique métier, sans Tkinter

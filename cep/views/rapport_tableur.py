@@ -18,6 +18,11 @@ Onglets du classeur :
 
 Le CSV (« ; », UTF-8 avec BOM : il s'ouvre directement dans Excel, accents
 compris) reprend l'onglet « PPT vierges ».
+
+**Contrôle CDP / Auditeur seul** : la colonne « Statut PPT » devient « État de
+traitement » (« IA BABAYAGA » / « NON IA »), sans Détail ni Lien PPT ; l'onglet
+principal (et le CSV) contient les lignes « IA BABAYAGA » avec **toutes les colonnes**
+du fichier audit, l'onglet « Toutes les lignes » chaque ligne contrôlée.
 """
 
 from __future__ import annotations
@@ -29,13 +34,16 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from ..models.audit import AuditCommune, LigneCible, RapportAudit, StatutPpt
+from ..models.audit import NON_IA, AuditCommune, LigneCible, RapportAudit, StatutPpt
 from . import presentation as p
 
 VIERGES, TOUTES = "vierges", "toutes"
 
 ENTETES_FIXES = ["Dép.", "Commune", "ID imm", "ID erreur", "Ligne", "Analyse nombre de Logement", "CDP", "Auditeur", "Statut PPT",
                  "Détail", "Lien PPT", "Fichier audit"]
+ETAT_TRAITEMENT = "État de traitement"
+ENTETES_CONTROLE = ["Dép.", "Commune", "ID imm", "ID erreur", "Ligne", "Analyse nombre de Logement", "CDP", "Auditeur",
+                    ETAT_TRAITEMENT, "Fichier audit"]
 
 _COULEURS = {
     StatutPpt.AVEC_IMAGE: "C6EFCE",
@@ -44,11 +52,13 @@ _COULEURS = {
     StatutPpt.ILLISIBLE: "FFC7CE",
     StatutPpt.SANS_ID: "EDEDED",
 }
+_COULEURS_ETAT = {True: "C6EFCE", False: "EDEDED"}      # IA BABAYAGA / NON IA
 _ENTETE = PatternFill("solid", fgColor="1F3864")
 
 
 def selection(rapport: RapportAudit, categorie: str = VIERGES) -> list[tuple[AuditCommune, LigneCible]]:
-    return [(c, l) for c, l in rapport.lignes if categorie == TOUTES or l.vierge]
+    """``VIERGES`` : lignes de l'export principal (PPT vierges, ou « IA BABAYAGA » en contrôle seul)."""
+    return [(c, l) for c, l in rapport.lignes if categorie == TOUTES or c.a_exporter(l)]
 
 
 def colonnes_fichier(lignes: list[tuple[AuditCommune, LigneCible]]) -> list[str]:
@@ -60,21 +70,29 @@ def colonnes_fichier(lignes: list[tuple[AuditCommune, LigneCible]]) -> list[str]
     return list(vus)
 
 
+def entetes_fixes(rapport: RapportAudit) -> list[str]:
+    return ENTETES_CONTROLE if rapport.controle_seul else ENTETES_FIXES
+
+
 def tableau(rapport: RapportAudit, categorie: str = VIERGES,
-            avec_fichier: bool = True) -> tuple[list[str], list[list[str]], list[StatutPpt]]:
-    """``(en-têtes, lignes, statuts)`` de l'export."""
+            avec_fichier: bool = True) -> tuple[list[str], list[list[str]], list]:
+    """``(en-têtes, lignes, statuts)`` de l'export (statut : ``StatutPpt``, ou ``ia`` en contrôle seul)."""
     lignes = selection(rapport, categorie)
     fichier = colonnes_fichier(lignes) if avec_fichier else []
-    entetes = ENTETES_FIXES + fichier
+    entetes = entetes_fixes(rapport) + fichier
     rangees, statuts = [], []
     for c, l in lignes:
-        rangee = [f"Dep{c.departement}", c.commune, l.id_imm, l.id_erreur, l.ligne, l.analyse_log, l.cdp, l.auditeur,
-                  p.etat_ppt(l).libelle, l.detail, l.lien or l.ppt, c.chemin]
+        if rapport.controle_seul:
+            rangee = [f"Dep{c.departement}", c.commune, l.id_imm, l.id_erreur, l.ligne, l.analyse_log, l.cdp,
+                      l.auditeur, l.etat_traitement, c.chemin]
+        else:
+            rangee = [f"Dep{c.departement}", c.commune, l.id_imm, l.id_erreur, l.ligne, l.analyse_log, l.cdp,
+                      l.auditeur, p.etat_ppt(l).libelle, l.detail, l.lien or l.ppt, c.chemin]
         if fichier:
             valeurs = dict(zip(c.entetes, l.valeurs))
             rangee += [valeurs.get(nom, "") for nom in fichier]
         rangees.append(rangee)
-        statuts.append(l.statut)
+        statuts.append(l.ia if rapport.controle_seul else l.statut)
     return entetes, rangees, statuts
 
 
@@ -89,6 +107,12 @@ def generer_csv(rapport: RapportAudit, categorie: str = VIERGES) -> str:
 
 def generer_xlsx(rapport: RapportAudit) -> Workbook:
     classeur = Workbook()
+    if rapport.controle_seul:
+        _synthese_controle(classeur.active, rapport)
+        _lignes(classeur.create_sheet(_nom_onglet(rapport.colonnes.valeur_cible)), rapport, VIERGES, True)
+        _lignes(classeur.create_sheet("Toutes les lignes"), rapport, TOUTES, False)
+        _communes_controle(classeur.create_sheet("Communes"), rapport)
+        return classeur
     _synthese(classeur.active, rapport)
     _lignes(classeur.create_sheet("PPT vierges"), rapport, VIERGES, True)
     _lignes(classeur.create_sheet("Lignes auditées"), rapport, TOUTES, False)
@@ -148,18 +172,82 @@ def _synthese(ws, r: RapportAudit) -> None:
 
 def _lignes(ws, r: RapportAudit, categorie: str, avec_fichier: bool) -> None:
     entetes, rangees, statuts = tableau(r, categorie, avec_fichier)
+    fixes = entetes_fixes(r)
     ws.append(entetes)
-    colonne_statut = ENTETES_FIXES.index("Statut PPT") + 1
-    colonne_lien = ENTETES_FIXES.index("Lien PPT") + 1
+    if r.controle_seul:
+        colonne_statut, colonne_lien, couleurs = fixes.index(ETAT_TRAITEMENT) + 1, None, _COULEURS_ETAT
+        largeurs = [8, 9, 18, 13, 7, 22, 14, 14, 18, 40]
+    else:
+        colonne_statut, colonne_lien, couleurs = fixes.index("Statut PPT") + 1, fixes.index("Lien PPT") + 1, _COULEURS
+        largeurs = [8, 9, 18, 13, 7, 22, 14, 14, 20, 34, 40, 40]
+    remplissages = {cle: PatternFill("solid", fgColor=couleur) for cle, couleur in couleurs.items()}
     for rangee, statut in zip(rangees, statuts):
         ws.append(rangee)
-        cellule = ws.cell(ws.max_row, colonne_statut)
-        cellule.fill = PatternFill("solid", fgColor=_COULEURS[statut])
+        ws.cell(ws.max_row, colonne_statut).fill = remplissages[statut]
+        if colonne_lien is None:
+            continue
         lien = ws.cell(ws.max_row, colonne_lien)
         if str(lien.value or "").startswith(("http://", "https://")):
             lien.hyperlink = lien.value
             lien.font = Font(color="0563C1", underline="single")
-    _tableau(ws, [8, 9, 18, 13, 7, 22, 14, 14, 20, 34, 40, 40] + [16] * (len(entetes) - len(ENTETES_FIXES)))
+    _tableau(ws, largeurs + [16] * (len(entetes) - len(fixes)))
+
+
+def _nom_onglet(texte: str) -> str:
+    """Nom d'onglet Excel valide (31 caractères, sans ``[]:*?/\\``)."""
+    propre = "".join(ch for ch in texte if ch not in '[]:*?/\\').strip()[:31]
+    return propre or "Lignes IA"
+
+
+def _synthese_controle(ws, r: RapportAudit) -> None:
+    ws.title = "Synthèse"
+    ws["A1"] = "Contrôle CDP / Auditeur (PPT non lus)"
+    ws["A1"].font = Font(bold=True, size=14)
+    cible = r.colonnes.valeur_cible
+    infos = [
+        ("Date", f"{r.date:%d/%m/%Y %H:%M}"),
+        ("Durée", p.duree(r.duree)),
+        ("Source", r.libelle_source),
+        ("Dossier racine", r.racine),
+        ("État de traitement", f"« {cible} » si {r.colonnes.libelle_regle()} ; « {NON_IA} » sinon"),
+    ]
+    if r.par_ids:
+        infos.append(("Périmètre", f"{r.nb_ids_demandes} ID saisi(s), {len(r.ids_introuvables)} introuvable(s)"))
+    rang = 3
+    for cle, valeur in infos:
+        ws.cell(rang, 1, cle).font = Font(bold=True)
+        ws.cell(rang, 2, valeur)
+        rang += 1
+    rang += 1
+    for col, texte in enumerate(("Indicateur", "Nombre", "Part des lignes"), start=1):
+        ws.cell(rang, col, texte).font = Font(bold=True, color="FFFFFF")
+        ws.cell(rang, col).fill = _ENTETE
+    total = r.nb_lignes
+    indicateurs = [
+        ("Communes contrôlées", r.nb_communes, None),
+        (f"Communes avec ligne(s) « {cible} »", len(r.communes_avec_ia), None),
+        ("Communes en échec", len(r.en_echec), None),
+        ("Lignes contrôlées", total, None),
+        (f"🤖 « {cible} »", r.nb_ia, _part(r.nb_ia, total)),
+        (f"👤 « {NON_IA} »", r.nb_non_ia, _part(r.nb_non_ia, total)),
+        (f"ID imm « {cible} »", len(r.ids_imm_ia), None),
+    ]
+    for libelle, n, part in indicateurs:
+        rang += 1
+        ws.cell(rang, 1, libelle)
+        ws.cell(rang, 2, n)
+        if part is not None:
+            ws.cell(rang, 3, part).number_format = "0.0%"
+    _largeurs(ws, [34, 90, 16])
+
+
+def _communes_controle(ws, r: RapportAudit) -> None:
+    cible = r.colonnes.valeur_cible
+    ws.append(["Dép.", "Commune", "État", "Lignes", cible, NON_IA, "Message", "Avertissements", "Fichier audit"])
+    for c in r.communes:
+        ws.append([f"Dep{c.departement}", c.commune, p.etat(c).texte, c.nb_lignes, c.nb_ia, c.nb_non_ia,
+                   c.message, " | ".join(c.avertissements), c.chemin])
+    _tableau(ws, [8, 9, 26, 10, 14, 10, 40, 40, 50])
 
 
 def _communes(ws, r: RapportAudit) -> None:

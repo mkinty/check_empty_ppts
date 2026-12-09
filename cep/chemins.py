@@ -32,3 +32,4 @@ def dossier_donnees() -> str:
 
 
 CONFIG_FILE = os.path.join(dossier_donnees(), "config_check_ppts.json")
+JOURNAL_ERREURS = os.path.join(dossier_donnees(), "erreurs_check_ppts.log")
