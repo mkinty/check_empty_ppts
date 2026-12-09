@@ -53,6 +53,7 @@ class Application(tk.Tk):
         self.fenetre_rapport: FenetreRapport | None = None
         self.occupe = False
         self._arret = threading.Event()
+        self._relance_apres_connexion: list[str] = []   # communes à relancer une fois reconnecté
         self._file: queue.Queue[Callable[[], None]] = queue.Queue()
 
         self.title("Audit des PPT (avec / sans image) — Projet SNA")
@@ -343,6 +344,14 @@ class Application(tk.Tk):
         self._fin_traitement()
         self.journaliser(f"✅ SharePoint connecté — {source.libelle} : {source.racine}", Couleurs.SUCCES)
         self._maj_lbl_source()
+        attente, self._relance_apres_connexion = self._relance_apres_connexion, []
+        if attente and self.rapport is not None:
+            # Session perdue en cours d'audit : on reprend les communes restantes (la sélection
+            # n'est pas rechargée : ce traitement de fond bloquerait la relance).
+            self._maj_etat()
+            if self.demander_relance(len(attente)):
+                self._lancer_audit(attente, fusionner=True)
+                return
         self._restaurer_selection()
         self._maj_etat()
 
@@ -694,6 +703,8 @@ class Application(tk.Tk):
                         Couleurs.SUCCES),
             "abandon": ("📡 Réseau toujours coupé — les communes restantes sont marquées « non auditées »",
                         Couleurs.ERREUR),
+            "session": ("🔒 Session SharePoint perdue (navigateur fermé ou session expirée) — les communes "
+                        "restantes sont marquées « à relancer »", Couleurs.ERREUR),
         }
         if etat in messages:
             self.journaliser(*messages[etat])
@@ -717,9 +728,9 @@ class Application(tk.Tk):
             self.journaliser(f"❌ Audit interrompu : {message}", Couleurs.ERREUR)
             self.planifier(self._fin_traitement)
             return
-        self.planifier(lambda: self._fin_audit(rapport, fusionner))
+        self.planifier(lambda: self._fin_audit(rapport, fusionner, garde.session_perdue))
 
-    def _fin_audit(self, rapport: RapportAudit, fusionner: bool = False) -> None:
+    def _fin_audit(self, rapport: RapportAudit, fusionner: bool = False, session_perdue: str = "") -> None:
         interrompu = self._arret.is_set()
         if fusionner and self.rapport is not None:
             precedent = self.rapport
@@ -742,12 +753,18 @@ class Application(tk.Tk):
         if self._fenetre_rapport_ouverte():
             self.fenetre_rapport.rafraichir(rapport)
         a_relancer = rapport.non_auditees_reseau
-        if a_relancer:
+        if a_relancer and session_perdue:
+            # Relancer tout de suite échouerait : il faut d'abord se reconnecter.
+            self._relance_apres_connexion = list(a_relancer)
+            self.journaliser(f"🔒 {p.nombre(len(a_relancer))} commune(s) non auditée(s) : session SharePoint "
+                             "perdue — reconnectez-vous (« 🔗 Se connecter ») : leur relance sera proposée "
+                             "aussitôt, et ajoutée au rapport actuel", Couleurs.AVERTISSEMENT)
+        elif a_relancer:
             self.journaliser(f"📡 {p.nombre(len(a_relancer))} commune(s) non auditée(s) faute de réseau — "
                              "à relancer (le rapport les compte « en échec »)", Couleurs.AVERTISSEMENT)
         if not interrompu:
             self._afficher_rapport()
-        if a_relancer and not interrompu and self.demander_relance(len(a_relancer)):
+        if a_relancer and not interrompu and not session_perdue and self.demander_relance(len(a_relancer)):
             self._lancer_audit(a_relancer, fusionner=True)
 
     def demander_relance(self, nombre: int) -> bool:
@@ -903,7 +920,8 @@ class Application(tk.Tk):
     # ══ Persistance ═══════════════════════════════════════════════
     def _sauver(self) -> None:
         if not enregistrer(self.params, self.fichier_config):
-            self.journaliser("⚠️ Configuration non enregistrée (fichier inaccessible)", Couleurs.AVERTISSEMENT)
+            self.journaliser(f"⚠️ Configuration non enregistrée (fichier inaccessible : {self.fichier_config})",
+                             Couleurs.AVERTISSEMENT)
 
     def _sauver_selection(self) -> None:
         self.params.communes = self._communes_choisies()

@@ -36,6 +36,11 @@ class AuthentificationRequise(PermissionError):
     """La session SharePoint est absente, expirée, ou n'ouvre pas ce dossier."""
 
 
+class SessionPerdue(AuthentificationRequise):
+    """Le navigateur qui relayait les requêtes a été fermé (ou n'a plus d'onglet) : il faut
+    se reconnecter avant de poursuivre."""
+
+
 class ReseauIndisponible(ConnectionError):
     """Le serveur reste injoignable après plusieurs essais (réseau, DNS, VPN coupés)."""
 

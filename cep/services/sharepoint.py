@@ -159,6 +159,19 @@ DELAI_ESSAI_S = 15     # délai réseau d'un essai pendant la connexion
 IDENTIFICATION_REQUISE_S = 2.5
 
 
+def _transport_navigateur(nav: NavigateurPilote, hote: str):
+    """Transport du client REST par le navigateur. Navigateur fermé → :class:`rest.SessionPerdue`
+    (une ``AuthentificationRequise``) : l'audit s'arrête proprement au lieu d'échouer commune
+    par commune. Les coupures (:class:`navigateur.RelaisInjoignable`) restent des
+    ``ConnectionError`` : relancées, puis pause de l'audit."""
+    def transport(methode, url, entetes, donnees, delai):
+        try:
+            return nav.requete(hote, methode, url, entetes, donnees, delai)
+        except NavigateurFerme as exc:
+            raise rest.SessionPerdue(str(exc)) from exc
+    return transport
+
+
 def connecter_navigateur(
     texte: str,
     on_etape: Callable[[str], None] | None = None,
@@ -265,12 +278,13 @@ def connecter_navigateur(
         dire_une_fois("🌐 SharePoint est ouvert dans le navigateur, mais l'outil ne l'atteint pas directement "
                       f"({_texte_erreur(erreur)}) — essai en passant par le navigateur…")
         client = client_factory(lien.hote, {})
-        client.transport = lambda methode, url, entetes, donnees, delai: nav.requete(
-            lien.hote, methode, url, entetes, donnees, delai)
+        client.transport = _transport_navigateur(nav, lien.hote)
         try:
             return verifier(client), True
         except (AccesImpossible, NavigateurFerme):
             raise
+        except rest.SessionPerdue as exc:
+            raise NavigateurFerme(str(exc)) from exc
         except rest.AuthentificationRequise:
             return None, False                               # identification pas finie
         except (OSError, RuntimeError) as exc:

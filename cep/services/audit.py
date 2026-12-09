@@ -40,6 +40,7 @@ from .lecture_excel import ColonneAbsente, OngletIntrouvable, lire_fichier
 
 TELECHARGEMENT_INTERDIT = "téléchargement interdit depuis cet appareil"
 RESEAU_INDISPONIBLE = "non auditée : réseau indisponible"
+SESSION_PERDUE = "non auditée : session SharePoint perdue"
 
 # Coupure réseau : le serveur est sondé toutes les SONDE_S secondes, pendant ATTENTE_MAX_S au plus.
 SONDE_S = 15
@@ -67,6 +68,26 @@ class GardeReseau:
         self._sondeur = False
         self.abandon = False
         self.nb_coupures = 0
+        self.session_perdue = ""            # raison, une fois la perte de session confirmée
+        self._verrou_session = threading.Lock()
+
+    def session_ok(self, valide: Callable[[], bool], raison: str) -> bool:
+        """Après un échec d'authentification : la session est-elle encore valide ?
+
+        Une seule vérification à la fois. Perte confirmée : toutes les communes restantes sont
+        marquées « non auditées — à relancer » sans rien demander au serveur, au lieu de
+        3 000 échecs « session expirée » d'affilée."""
+        with self._verrou_session:
+            if self.session_perdue:
+                return False
+            if valide():
+                return True
+            self.session_perdue = raison or "session expirée"
+        with self._condition:
+            self._condition.notify_all()
+        if self.on_etat:
+            self.on_etat("session")
+        return False
 
     def signaler_coupure(self) -> None:
         with self._condition:
@@ -171,22 +192,29 @@ def _auditer_si_pas_arrete(code, acces, colonnes, pool_ppt, voulus, type_ids, do
     while True:
         if doit_arreter():
             return None
+        if garde.session_perdue:
+            return _non_auditee(code, voulus, garde.session_perdue, controle_seul, SESSION_PERDUE)
         if not garde.disponible():
             if doit_arreter():
                 return None
-            c = _non_auditee(code, voulus, "coupure réseau trop longue, audit abandonné")
-            c.controle_seul = controle_seul
-            return c
+            return _non_auditee(code, voulus, "coupure réseau trop longue, audit abandonné", controle_seul)
         resultat = auditer_commune(code, acces, colonnes, pool_ppt, voulus, type_ids, doit_arreter,
                                    controle_seul)
+        if resultat.session_expiree:
+            # Droits insuffisants sur ce seul dossier, ou session perdue pour tout l'audit ?
+            if garde.session_ok(getattr(acces, "session_valide", lambda: True), resultat.message):
+                return resultat
+            return _non_auditee(code, voulus, garde.session_perdue, controle_seul, SESSION_PERDUE)
         if not resultat.reseau:
             return resultat
         garde.signaler_coupure()                # puis nouvel essai une fois le réseau revenu
 
 
-def _non_auditee(code: str, voulus, raison: str) -> AuditCommune:
+def _non_auditee(code: str, voulus, raison: str, controle_seul: bool = False,
+                 prefixe: str = RESEAU_INDISPONIBLE) -> AuditCommune:
     return AuditCommune(code, code[:2], StatutAudit.ERREUR, ids_demandes=list(voulus or []),
-                        message=f"{RESEAU_INDISPONIBLE} ({raison}) — à relancer", reseau=True)
+                        message=f"{prefixe} ({raison}) — à relancer", reseau=True,
+                        controle_seul=controle_seul)
 
 
 def auditer_commune(
@@ -207,9 +235,9 @@ def auditer_commune(
         c.statut, c.message = StatutAudit.ERREUR, f"{TELECHARGEMENT_INTERDIT} ({exc})"
     except rest.AuthentificationRequise as exc:
         c.statut, c.message = StatutAudit.ERREUR, f"session SharePoint expirée : reconnectez-vous ({exc})"
+        c.session_expiree = True
     except rest.ReseauIndisponible as exc:
-        c = _non_auditee(code, voulus, str(exc))
-        c.controle_seul = controle_seul
+        c = _non_auditee(code, voulus, str(exc), controle_seul)
     c.duree = time.perf_counter() - debut
     return c
 

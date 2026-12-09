@@ -22,6 +22,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 import os
+import threading
+import time
 
 from .chemins import CONFIG_FILE
 from .constantes import SP_BASE
@@ -88,16 +90,36 @@ def charger(fichier: str = CONFIG_FILE) -> Parametres:
         return Parametres()
 
 
+# Sous Windows, remplacer le fichier échoue tant qu'un autre programme le tient ouvert un
+# instant (antivirus, OneDrive, indexation…) : on réessaie, puis on écrit directement.
+ESSAIS_ENREGISTREMENT = 5
+PAUSE_ENREGISTREMENT_S = 0.1
+
+
 def enregistrer(parametres: Parametres, fichier: str = CONFIG_FILE) -> bool:
-    """Enregistre (écriture atomique). Retourne ``False`` en cas d'échec."""
-    tmp = fichier + ".tmp"
+    """Enregistre (écriture atomique, réessayée). Retourne ``False`` en cas d'échec."""
+    contenu = json.dumps(parametres.to_dict(), indent=2, ensure_ascii=False)
+    tmp = f"{fichier}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(parametres.to_dict(), f, indent=2, ensure_ascii=False)
-        os.replace(tmp, fichier)
-        return True
-    except OSError:
-        return False
+        for numero in range(ESSAIS_ENREGISTREMENT):
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(contenu)
+                os.replace(tmp, fichier)
+                return True
+            except OSError:
+                time.sleep(PAUSE_ENREGISTREMENT_S * (numero + 1))
+        try:                                    # dernier recours : écriture directe
+            with open(fichier, "w", encoding="utf-8") as f:
+                f.write(contenu)
+            return True
+        except OSError:
+            return False
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
 
 
 def _liste(valeur) -> list[str]:

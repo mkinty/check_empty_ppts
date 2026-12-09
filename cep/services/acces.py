@@ -23,6 +23,7 @@ import os
 import shutil
 import tempfile
 import threading
+import time
 
 from ..constantes import EXTENSION_AUDIT, EXTENSION_PPT, PREFIXE_AUDIT, est_dossier_departement
 from ..models.source import API, WEBDAV, SourceAudit
@@ -141,6 +142,10 @@ class AccesFichiers:
     def sonder(self) -> bool:
         """La source répond-elle ? (reprise après une coupure réseau)"""
         return os.path.isdir(self.racine)
+
+    def session_valide(self) -> bool:
+        """Après un refus d'accès : la session est-elle toujours ouverte ? (sans objet en local)"""
+        return True
 
     def lien_ppt(self, reference: str) -> str:
         if self.source.mode == WEBDAV:
@@ -263,6 +268,26 @@ class AccesApi(AccesFichiers):
 
     def sonder(self) -> bool:
         return self.client.sonder(self.racine_srv)
+
+    # Après un refus d'accès, la session est revérifiée sur le dossier racine (avec quelques
+    # secondes d'écart : SharePoint renouvelle parfois la session par une redirection).
+    ESSAIS_SESSION = 3
+    PAUSE_SESSION_S = 10.0
+
+    def session_valide(self) -> bool:
+        for numero in range(self.ESSAIS_SESSION):
+            try:
+                self.client.verifier(self.racine_srv, essais=1)
+                return True
+            except rest.SessionPerdue:
+                return False                    # navigateur fermé : inutile d'insister
+            except rest.AuthentificationRequise:
+                pass
+            except Exception:  # noqa: BLE001 — réseau, dossier… : la session n'est pas en cause
+                return True
+            if numero + 1 < self.ESSAIS_SESSION:
+                time.sleep(self.PAUSE_SESSION_S)
+        return False
 
 
 def acces_pour(source: SourceAudit, la_poste: bool = False, dossier_ppt: str = "analyse") -> AccesFichiers:

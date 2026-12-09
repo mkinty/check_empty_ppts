@@ -241,6 +241,9 @@ def test_requete_navigateur_redirigee_vers_identification_sans_attendre(monkeypa
     pages = iter([{"webSocketDebuggerUrl": "ws://x"}, None])     # puis l'onglet a quitté SharePoint
     monkeypatch.setattr(nav, "ouvert", lambda: True, raising=False)
     monkeypatch.setattr(nav, "page_sur", lambda hote: next(pages), raising=False)
+    monkeypatch.setattr(nav, "_pages", lambda: [{"webSocketDebuggerUrl": "ws://x",
+                                                 "url": "https://login.microsoftonline.com/common"}],
+                        raising=False)
     debut = time.monotonic()
     statut, corps, _ = nav.requete("x.sharepoint.com", "GET", "https://x.sharepoint.com/_api/web")
     assert statut == 0 and corps == b""

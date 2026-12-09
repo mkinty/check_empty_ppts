@@ -79,3 +79,39 @@ def test_configuration_corrompue(tmp_path):
 def test_dossiers_departement():
     assert est_dossier_departement("Dep13") and est_dossier_departement("dep2A") and est_dossier_departement("Dep97")
     assert not est_dossier_departement("DepLAPOSTE") and not est_dossier_departement("Dep1")
+
+
+def test_configuration_fichier_tenu_un_instant(tmp_path, monkeypatch):
+    """Antivirus / OneDrive tiennent le fichier un instant : « Configuration non enregistrée »
+    s'affichait. Désormais l'enregistrement est réessayé."""
+    import os
+    import cep.config as config
+
+    monkeypatch.setattr(config, "PAUSE_ENREGISTREMENT_S", 0)
+    fichier = str(tmp_path / "config.json")
+    vrai_replace, refus = os.replace, [2]
+
+    def replace(a, b):
+        if refus[0]:
+            refus[0] -= 1
+            raise PermissionError(32, "fichier utilisé par un autre processus")
+        return vrai_replace(a, b)
+
+    monkeypatch.setattr(config.os, "replace", replace)
+    p = Parametres()
+    p.communes = ["04001"]
+    assert enregistrer(p, fichier)
+    assert charger(fichier).communes == ["04001"]
+    assert not [f for f in os.listdir(tmp_path) if f.endswith(".tmp")]     # rien ne traîne
+
+
+def test_configuration_remplacement_impossible_ecriture_directe(tmp_path, monkeypatch):
+    import cep.config as config
+
+    monkeypatch.setattr(config, "PAUSE_ENREGISTREMENT_S", 0)
+    monkeypatch.setattr(config.os, "replace", lambda a, b: (_ for _ in ()).throw(PermissionError(5, "refus")))
+    fichier = str(tmp_path / "config.json")
+    p = Parametres()
+    p.communes = ["2A004"]
+    assert enregistrer(p, fichier)
+    assert charger(fichier).communes == ["2A004"]

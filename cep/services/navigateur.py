@@ -34,6 +34,7 @@ import re
 import socket
 import struct
 import subprocess
+import threading
 import time
 import urllib.request
 from urllib.parse import urlsplit
@@ -54,6 +55,33 @@ class NavigateurIndisponible(RuntimeError):
 
 class NavigateurFerme(RuntimeError):
     """L'utilisateur a fermé la fenêtre du navigateur."""
+
+
+class RelaisInjoignable(ConnectionError):
+    """Le navigateur n'a pas joint SharePoint (``TypeError: Failed to fetch`` : réseau ou VPN
+    coupé, onglet en erreur…). **Passager** : c'est une ``ConnectionError``, donc relancée par
+    le client REST, puis l'audit se met en pause jusqu'au retour du réseau."""
+
+
+# Requêtes simultanées par le navigateur (au-delà, elles attendent leur tour) : des dizaines de
+# fetch en parallèle dans un même onglet finissaient par le saturer (« Failed to fetch »).
+PARALLELES_NAVIGATEUR = 6
+# Échecs consécutifs avant de recharger l'onglet SharePoint, et délai mini entre deux rechargements.
+ECHECS_AVANT_RECHARGEMENT = 3
+RECHARGEMENT_MIN_S = 30
+_VERROU_RELAIS = threading.Lock()
+
+
+class _EtatRelais:
+    """État partagé par les threads qui passent par le navigateur."""
+
+    def __init__(self):
+        self.places = threading.BoundedSemaphore(PARALLELES_NAVIGATEUR)
+        self.verrou = threading.Lock()
+        self.echecs = 0                     # échecs consécutifs
+        self.dernier_rechargement = float("-inf")
+        self.nb_rechargements = 0
+        self.url = ""                       # dernière page SharePoint qui répondait
 
 
 def trouver_navigateur() -> str | None:
@@ -121,7 +149,12 @@ class NavigateurPilote:
         arguments = [
             self.executable, "--remote-debugging-port=0", "--remote-allow-origins=http://127.0.0.1",
             f"--user-data-dir={self.profil}", "--no-first-run", "--no-default-browser-check",
-            "--disable-features=msEdgeSidebarV2,msUndersideButton",
+            "--disable-features=msEdgeSidebarV2,msUndersideButton,msSleepingTabs,msEfficiencyMode,"
+            "IntensiveWakeUpThrottling,CalculateNativeWinOcclusion",
+            # Fenêtre réduite pendant des heures d'audit : ni mise en veille de l'onglet, ni
+            # ralentissement de la page qui relaie les requêtes.
+            "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+            "--disable-backgrounding-occluded-windows",
         ]
         arguments += ["--new-window"] if self.visible else ["--headless=new", "--disable-gpu"]
         self.processus = subprocess.Popen(
@@ -203,13 +236,34 @@ class NavigateurPilote:
         """Requête HTTP faite **par la page** SharePoint du navigateur : ``(statut, corps, en-têtes)``.
 
         Statut ``0`` : SharePoint a redirigé vers l'identification (session expirée).
+        Au plus :data:`PARALLELES_NAVIGATEUR` requêtes à la fois ; après plusieurs échecs
+        d'affilée, l'onglet SharePoint est rechargé (onglet en erreur après une coupure).
 
         Raises:
-            NavigateurFerme: navigateur fermé, ou plus aucune page de ``hote``.
-            OSError: échec réseau du navigateur.
+            NavigateurFerme: navigateur fermé, ou plus aucun onglet.
+            RelaisInjoignable: le navigateur n'a pas joint SharePoint (passager : à relancer).
         """
         if not self.ouvert():
             raise NavigateurFerme("fenêtre du navigateur fermée : reconnectez-vous (« Se connecter »)")
+        relais = self._relais()
+        with relais.places:
+            try:
+                resultat = self._requete(hote, methode, url, entetes, donnees, delai_s, relais)
+            except RelaisInjoignable:
+                self._echec(hote, relais)
+                raise
+        with relais.verrou:
+            relais.echecs = 0
+        return resultat
+
+    def _relais(self) -> _EtatRelais:
+        etat = self.__dict__.get("_etat_relais")
+        if etat is None:
+            with _VERROU_RELAIS:
+                etat = self.__dict__.setdefault("_etat_relais", _EtatRelais())
+        return etat
+
+    def _requete(self, hote, methode, url, entetes, donnees, delai_s, relais) -> tuple[int, bytes, dict]:
         # Onglet SharePoint mémorisé 30 s : une requête par le navigateur ne relit plus la liste
         # des onglets à chaque fois (des centaines de requêtes pour une commune).
         memo = getattr(self, "_page_memo", None)
@@ -218,7 +272,7 @@ class NavigateurPilote:
         else:
             page = self.page_sur(hote)
             if page is None:
-                raise NavigateurFerme("plus aucune page SharePoint dans le navigateur : reconnectez-vous")
+                return self._onglet_perdu(hote, relais)
             self._page_memo = (hote, page, time.monotonic())
         entetes = {k: v for k, v in (entetes or {}).items() if k.lower() not in _ENTETES_INTERDITS}
         corps = base64.b64encode(donnees).decode("ascii") if donnees is not None else None
@@ -229,19 +283,23 @@ class NavigateurPilote:
                 with _WebSocket(page["webSocketDebuggerUrl"], delai_s=delai_s + 15) as ws:
                     resultat = ws.appel("Runtime.evaluate", {"expression": script, "awaitPromise": True,
                                                              "returnByValue": True, "timeout": int(delai_s * 1000)})
-            except (ConnectionError, socket.timeout, RuntimeError) as exc:
+            except (OSError, RuntimeError) as exc:      # socket, délai, contexte de page détruit…
                 if not self.ouvert():
                     raise NavigateurFerme("fenêtre du navigateur fermée : reconnectez-vous") from exc
+                self._page_memo = None
                 if time.monotonic() < limite:          # page en cours de navigation
                     time.sleep(0.5)
-                    self._page_memo = None
-                    page = self.page_sur(hote) or page
+                    actuelle = self.page_sur(hote)
+                    if actuelle is None:
+                        return self._onglet_perdu(hote, relais)
+                    page = actuelle
                     continue
-                raise OSError(f"le navigateur n'a pas répondu ({exc})") from exc
+                raise RelaisInjoignable(f"le navigateur n'a pas répondu ({exc})") from exc
             if "exceptionDetails" in resultat:
                 details = resultat["exceptionDetails"]
                 texte = (details.get("exception") or {}).get("description") or details.get("text") or "erreur"
-                raise OSError(f"le navigateur n'a pas pu joindre SharePoint : {texte.splitlines()[0]}")
+                # « TypeError: Failed to fetch » : réseau / VPN coupé, onglet saturé ou en erreur.
+                raise RelaisInjoignable(f"le navigateur n'a pas pu joindre SharePoint : {texte.splitlines()[0]}")
             reponse = json.loads(resultat["result"]["value"])
             if reponse.get("pas_prete"):
                 # L'onglet a quitté SharePoint (redirigé vers l'identification Microsoft) :
@@ -249,13 +307,77 @@ class NavigateurPilote:
                 self._page_memo = None
                 actuelle = self.page_sur(hote)
                 if actuelle is None:
-                    return 0, b"", {}
+                    return self._onglet_perdu(hote, relais)
                 page = actuelle
                 if time.monotonic() < limite:
                     time.sleep(0.5)
                     continue
-                raise OSError("l'onglet du navigateur n'affiche pas la page SharePoint")
+                raise RelaisInjoignable("l'onglet du navigateur n'affiche pas la page SharePoint")
+            if page.get("url"):
+                relais.url = page["url"]
             return reponse["statut"], base64.b64decode(reponse["corps"]), reponse["entetes"]
+
+    def _onglet_perdu(self, hote: str, relais: _EtatRelais) -> tuple[int, bytes, dict]:
+        """Aucun onglet n'affiche plus SharePoint.
+
+        - un onglet est sur une page d'identification (autre site) : session expirée → statut 0 ;
+        - l'onglet est en erreur (coupure réseau : page « chrome-error », onglet vide…) : il est
+          renvoyé vers SharePoint et l'échec est **passager** (:class:`RelaisInjoignable`) ;
+        - plus aucun onglet : :class:`NavigateurFerme`.
+        """
+        self._page_memo = None
+        pages = [p for p in self._pages() if p.get("webSocketDebuggerUrl")]
+        if not pages:
+            if not self.ouvert():
+                raise NavigateurFerme("fenêtre du navigateur fermée : reconnectez-vous")
+            raise NavigateurFerme("plus aucun onglet dans le navigateur : reconnectez-vous")
+        for page in pages:
+            schema = urlsplit(page.get("url", "")).scheme.lower()
+            if schema in ("http", "https"):
+                return 0, b"", {}                       # page d'identification Microsoft
+        adresse = relais.url or self.url
+        if (urlsplit(adresse).hostname or "").lower() != hote.lower():
+            adresse = f"https://{hote}/"
+        self._recharger(pages[0], relais, adresse, forcer=True)
+        raise RelaisInjoignable(f"l'onglet SharePoint du navigateur est en erreur "
+                                f"({pages[0].get('url', '')[:60]}) : rechargement")
+
+    def _echec(self, hote: str, relais: _EtatRelais) -> None:
+        """Échec passager : après plusieurs d'affilée, l'onglet SharePoint est rechargé (un
+        onglet resté en erreur après une coupure, ou saturé, ne se rétablit pas seul)."""
+        with relais.verrou:
+            relais.echecs += 1
+            if relais.echecs < ECHECS_AVANT_RECHARGEMENT:
+                return
+        try:
+            page = self.page_sur(hote)
+        except Exception:  # noqa: BLE001
+            page = None
+        if page is not None:
+            self._recharger(page, relais)
+
+    def _recharger(self, page: dict, relais: _EtatRelais, adresse: str | None = None,
+                   forcer: bool = False) -> bool:
+        """Recharge l'onglet (ou l'envoie vers ``adresse``), au plus une fois toutes les
+        :data:`RECHARGEMENT_MIN_S` secondes. Ne lève jamais."""
+        with relais.verrou:
+            maintenant = time.monotonic()
+            if maintenant - relais.dernier_rechargement < RECHARGEMENT_MIN_S and not (
+                    forcer and maintenant - relais.dernier_rechargement >= 5):
+                return False
+            relais.dernier_rechargement = maintenant
+            relais.nb_rechargements += 1
+            relais.echecs = 0
+        self._page_memo = None
+        try:
+            with _WebSocket(page["webSocketDebuggerUrl"]) as ws:
+                if adresse:
+                    ws.appel("Page.navigate", {"url": adresse})
+                else:
+                    ws.appel("Page.reload", {"ignoreCache": True})
+            return True
+        except Exception:  # noqa: BLE001 — le prochain essai le refera
+            return False
 
     def reduire(self) -> None:
         """Réduit la fenêtre (elle doit rester ouverte : l'outil passe par elle). Ne lève jamais."""

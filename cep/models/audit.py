@@ -108,6 +108,7 @@ class AuditCommune:
     ids_demandes: list[str] = field(default_factory=list)
     ids_introuvables: list[str] = field(default_factory=list)
     reseau: bool = False          # non auditée : serveur injoignable (à relancer)
+    session_expiree: bool = False  # échec d'authentification (session à vérifier)
     controle_seul: bool = False   # CDP / Auditeur contrôlés, PPT non lus
 
     @property

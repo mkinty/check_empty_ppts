@@ -167,6 +167,30 @@ communes restantes sont marquées « non auditées », et l'outil propose de les
 en fin d'audit ; leurs résultats sont alors ajoutés au rapport existant. La liste des
 communes et des fichiers n'est lue qu'une fois par audit.
 
+**Connexion « par le navigateur » sur des milliers de communes.** Les requêtes passent
+alors par l'onglet SharePoint d'Edge.
+
+- Au plus 6 requêtes partent à la fois.
+- L'onglet n'est jamais mis en veille, ni ralenti, même dans une fenêtre réduite.
+- « TypeError: Failed to fetch » est une **coupure** : la requête est relancée, puis
+  l'audit se met en pause.
+- Après 3 échecs d'affilée, l'onglet est rechargé, au plus une fois toutes les 30 s.
+- Un onglet en erreur (`chrome-error://`, onglet vide) est renvoyé vers SharePoint.
+
+Si le navigateur est fermé, ou si la session expire (session vérifiée 3 fois, à 10 s
+d'écart) :
+
+- l'audit s'arrête proprement ;
+- les communes restantes sont marquées « non auditées : session SharePoint perdue — à
+  relancer » ;
+- après « 🔗 Se connecter », l'outil propose de les relancer et ajoute leurs résultats au
+  rapport.
+
+Un refus d'accès sur un seul dossier (droits) ne concerne que cette commune.
+
+Si l'antivirus ou OneDrive tient un instant le fichier de configuration, son enregistrement
+est réessayé.
+
 **Erreurs imprévues.** Une erreur inattendue ne fige plus l'outil : elle est affichée
 dans le journal (« ❌ Erreur imprévue… ») et sa trace complète est ajoutée à
 `erreurs_check_ppts.log`, à côté de `config_check_ppts.json`. C'est ce fichier qu'il faut
@@ -224,7 +248,7 @@ check_empty_ppts/
 .venv\Scripts\python -m pytest
 ```
 
-Les 48 tests couvrent :
+Les tests couvrent :
 
 - la détection d'image : photo, cadre blanc, aucune image, image liée, image transparente,
   format non décodable, le vrai modèle de bp_app ;
@@ -234,6 +258,9 @@ Les 48 tests couvrent :
   PPT rangé dans le dossier de la commune, La Poste, ID saisis hors règle ou absents ;
 - un **faux serveur SharePoint** : même résultat qu'en local, liens `:p:/r`, lecture par
   plages, serveur sans `Range`, téléchargement interdit ;
+- un **audit de 4 000 communes** par un faux relais navigateur, avec des coupures
+  « Failed to fetch » en plein audit : aucune commune en échec, aucun PPT « illisible » ;
+  navigateur fermé en cours d'audit : communes restantes « à relancer » ;
 - les exports et la configuration ;
 - l'interface pilotée : détection, audit, rapport, clic sur une ligne qui ouvre le PPT,
   filtre, copie, exports.

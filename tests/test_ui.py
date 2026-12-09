@@ -204,3 +204,32 @@ def test_case_controle_cdp_auditeur(app, tmp_path):
     assert not app.rapport.controle_seul and app.rapport.nb_vierges == 1
     assert not app.fenetre_rapport.controle
     app.fenetre_rapport.destroy()
+
+
+def test_session_perdue_relance_proposee_apres_reconnexion(app):
+    """Session SharePoint perdue en cours d'audit : pas de relance immédiate (vouée à
+    l'échec) ; elle est proposée dès la reconnexion, et fusionnée au rapport."""
+    from cep.models.audit import AuditCommune, RapportAudit, StatutAudit
+
+    attendre(app)
+    app._detecter_communes()
+    attendre(app)
+    app._lancer_audit(["04001"])
+    attendre(app)
+    app.update()
+    app.fenetre_rapport.withdraw()
+    perdue = AuditCommune("2A004", "2A", StatutAudit.ERREUR, reseau=True,
+                          message="non auditée : session SharePoint perdue (navigateur fermé) — à relancer")
+    demandes = []
+    app.demander_relance = lambda n: demandes.append(n) or True
+    app._fin_audit(RapportAudit(communes=[perdue], colonnes=app.rapport.colonnes), fusionner=True,
+                   session_perdue="navigateur fermé")
+    attendre(app)
+    assert demandes == [] and "reconnectez-vous" in journal(app)
+    assert app._relance_apres_connexion == ["2A004"]
+    app._fin_connexion(app._source())              # reconnecté
+    attendre(app)
+    app.update()
+    assert demandes == [1] and app._relance_apres_connexion == []
+    assert app.rapport.commune("2A004").lisible and not app.rapport.non_auditees_reseau
+    app.fenetre_rapport.destroy()
